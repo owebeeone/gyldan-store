@@ -38,6 +38,10 @@ of the newest published transaction. A transaction that is **published** never
 changes. A process that only reads holds a published transaction and sees
 exactly that state for as long as it holds it.
 
+All of this is said of one store. A database that has several parts written
+independently has a store for each, and each store has its own open
+transaction.
+
 There are two kinds of object, and a structure uses both.
 
 | Kind | Changes after it is published? | Used for |
@@ -65,7 +69,14 @@ neighbours' links changing.
 - **STORE-4.** A stored reference in zero-filled memory is null.
 - **STORE-5.** Every object a structure places in the store satisfies
   `StoreObject` of gyldan-base: plain words, nothing to destroy, no address
-  inside it.
+  inside it. The operations on a reference require it, not the reference
+  type. A reference type can therefore be named for a type that is not yet
+  complete, so an object can hold a stored reference to its own type.
+- **STORE-9.** A reference to a copied object offers a named change of type:
+  the same reference, read as a reference to another type. One stored
+  reference can then name an object whose type is known from elsewhere, such
+  as a child that is a leaf at one level and a branch above it. A store built
+  for checking still refuses a read as a type the object is not.
 
 ### Every operation names its transaction
 
@@ -93,14 +104,25 @@ neighbours' links changing.
 - **STORE-10.** Reading a reference in a transaction gives the object as that
   transaction holds it, read-only, never a copy.
 - **STORE-11.** A read in the open transaction sees that transaction's own
-  changes: an object it created, its own copy of an object it changed, and
-  nothing for an object it removed.
+  changes: an object it created and its own copy of an object it changed. An
+  object it removed is no longer there to read (STORE-14).
 - **STORE-12.** A read in a published transaction takes no lock and never
   waits for the writer, and sees the same state whatever is published
   meanwhile.
 - **STORE-13.** A successful read allocates no memory, builds no text and
   searches no container that grows with the size of the database. This is the
   cost every other gyldan repository multiplies.
+- **STORE-14.** Every store refuses, with a named reason, reading, obtaining
+  to change or removing through a null reference to a copied object. Every
+  store also refuses, with another named reason, reading or obtaining to
+  change through a reference that has no object in the transaction given: an
+  object removed in that transaction or before it, or created after it. A
+  fixed reference differs in one way: reading through a null one gives a null
+  address.
+- **STORE-15.** What a read in a published transaction returns stays valid for
+  as long as that transaction is held. What a read in the open transaction
+  returns stays valid until that object is next obtained to change or is
+  removed, or the transaction ends.
 
 ### Writing
 
@@ -122,10 +144,18 @@ neighbours' links changing.
   fails, no reference is handed out.
 - **STORE-25.** A copied object can be removed in the open transaction. Later
   transactions have no object for its reference; earlier ones still do.
+  Removing through a reference that has no object in the open transaction
+  changes nothing and reports that the object was absent.
 - **STORE-26.** A fixed object is written only in the transaction that created
   it.
 - **STORE-27.** A transaction that is abandoned leaves nothing that any other
   transaction, earlier or later, can see.
+- **STORE-28.** A store offers, in the open transaction, a new fixed object
+  that is a byte-for-byte copy of an existing one. The original is not
+  changed, and the stored references in the copy name what those in the
+  original name. This is how a structure built from fixed objects copies a
+  published node to change it, since an object that holds stored references
+  cannot be copied by assignment.
 
 ### What a store guarantees to the database above
 
@@ -153,7 +183,7 @@ neighbours' links changing.
     tested;
   - detects the faults of STORE-22 and STORE-23, an operation given no
     transaction or the wrong one, and a read of an object as a type it is
-    not;
+    not, each with its own named reason;
   - gives the same result for the same calls.
 - **STORE-42.** Neither store uses a file, a lock, or anything of
   gyldan-generations.
@@ -181,22 +211,26 @@ The reference to a copied object, `S::ref<T>`. Every operation that reaches an
 object takes the transaction (STORE-6):
 
 ```cpp
-template<base::StoreObject T>
-class ref {
+template<class T>                                          // T need not be complete here (STORE-5);
+class ref {                                                // each operation requires base::StoreObject<T>
 public:
     constexpr ref() noexcept;                              // null
     static constexpr ref null() noexcept;
     constexpr bool is_null() const noexcept;
     friend constexpr bool operator==(ref, ref) noexcept;
 
-    const T& readonly(const published&) const;             // STORE-12
-    const T& readonly(const transaction&) const;           // STORE-11
+    template<class U> constexpr ref<U> as() const noexcept;   // a named change of type (STORE-9)
+
+    // Each of these throws InvalidReference for null; readonly and writable
+    // also throw it when the transaction has no object (STORE-14).
+    const T& readonly(const published&) const;             // STORE-12, STORE-15
+    const T& readonly(const transaction&) const;           // STORE-11, STORE-15
     T&       writable(transaction&) const;                 // STORE-21
 
     template<std::invocable<T&> Initialise>
     static Created<ref, T> create(transaction&, Initialise&&);   // STORE-24
 
-    Removal remove(transaction&) const;                    // STORE-25
+    Removal remove(transaction&) const;                    // STORE-25: absent if there is no object
 };
 ```
 
@@ -205,7 +239,7 @@ same operations, so that a structure writes `leaf.next.readonly(tx)`, and it
 is assigned only through the transaction (STORE-22):
 
 ```cpp
-template<base::StoreObject T>
+template<class T>                                          // as ref: T need not be complete here
 class stored_ref {                                         // 8 bytes; zero is null
 public:
     stored_ref() noexcept = default;
@@ -223,7 +257,7 @@ public:
 
     template<std::invocable<T&> Initialise>
     T&   create(transaction&, Initialise&&);               // create an object and assign its reference
-    void remove(transaction&);                             // remove the object and clear
+    Removal remove(transaction&);                          // remove the object and clear
 };
 ```
 
@@ -243,6 +277,8 @@ public:
 
     // A new fixed object, zero-filled then value-initialised.
     static Allocated<fixed_ref, T> create(transaction&);
+    // A new fixed object that is a byte-for-byte copy of `from` (STORE-28).
+    static Allocated<fixed_ref, T> copy(transaction&, const T& from);
     // For fixed_ref<std::byte>: `size` zero-filled bytes at `alignment`, for
     // data whose size is known only when it is written.
     static Allocated<fixed_ref, T> allocate(transaction&, base::ByteCount size, base::Alignment alignment);
@@ -261,8 +297,27 @@ template<class Ref, class T> struct Allocated { Ref ref; T* address; };
 enum class Removal { removed, absent };
 ```
 
+A refusal has a named reason (STORE-14, STORE-41):
+
+```cpp
+enum class ReferenceFault {
+    null_reference,          // an operation through a null reference to a copied object
+    no_object,               // the transaction given has no object for the reference
+    // detected by a store built for checking:
+    other_type,              // a read of an object as a type it is not
+    holder_not_own,          // STORE-22
+    used_after_transaction,  // STORE-23
+    wrong_transaction,       // no transaction, or one that is not this store's open one
+};
+class InvalidReference : public std::logic_error {
+public:
+    ReferenceFault fault() const noexcept;
+};
+```
+
 An object type names itself, so that a checking store can refuse a read as
-another type:
+another type, including a read through a reference whose type was changed
+with `as` (STORE-9):
 
 ```cpp
 struct Leaf {
@@ -287,10 +342,21 @@ public:
 ## Tests required
 
 - A conformance suite that any store can be run against, covering STORE-6 to
-  STORE-27. It is run here on the plain store and the test store, and by
-  gyldan-generations and gyldan-object-table on theirs.
+  STORE-28. It is run here on the plain store and the test store, and by
+  gyldan-generations and gyldan-object-table on theirs. It includes:
+  - each refusal of STORE-14, by its named reason, and removal through a
+    reference that has no object reporting absent (STORE-25);
+  - a read's result still valid, and unchanged, after later transactions are
+    published and after other objects are created and changed (STORE-15);
+  - a copy of a fixed object equal to its original byte for byte, with the
+    original unchanged (STORE-28);
+  - a reference read as another type and back naming the same object
+    (STORE-9).
+- A compile-time check that an object can hold a stored reference to its own
+  type (STORE-5).
 - The test store's own detections: each fault of STORE-41 is provoked and is
-  reported.
+  reported by its named reason, including a read as the wrong type through a
+  reference whose type was changed (STORE-9).
 - Determinism (STORE-30): the same calls twice give the same bytes.
 - A check that a successful read on the plain store allocates nothing.
 
