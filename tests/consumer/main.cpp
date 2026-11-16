@@ -1,4 +1,5 @@
 #include <gyldan/store/store.h>
+#include <gyldan/store/testing/shared_store.h>
 struct Record {
     static constexpr auto store_type = gyldan::store::ObjectType::named("consumer");
     gyldan::base::Fixed<gyldan::base::WireU64> value{};
@@ -11,5 +12,10 @@ int main() {
         record.value = std::uint64_t{23};
     }).ref;
     auto view = store.publish(std::move(tx));
-    return ref.read(view).value.value() == 23 && other_translation_unit() ? 0 : 1;
+    gyldan::store::testing::SharedStore shared;
+    auto shared_tx = shared.begin();
+    auto fixed = gyldan::store::testing::SharedStore::fixed_ref<Record>::create(shared_tx);
+    auto shared_view = shared.publish(std::move(shared_tx));
+    return ref.read(view).value.value() == 23 && fixed.ref.read(shared_view)->value.value() == 0 &&
+        other_translation_unit() ? 0 : 1;
 }

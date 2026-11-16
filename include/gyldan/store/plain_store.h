@@ -645,7 +645,12 @@ private:
         check_reference(ref);
         if (!ref.is_null()) {
             const Block* block = resolve(ref, state);
-            check_type<T>(*block);
+            // A byte reference is an allocation handle, including variable
+            // extents and erased typed references. Validate identity/domain;
+            // typed access still performs its own exact type/extent checks.
+            if constexpr (!std::same_as<T, std::byte>) {
+                check_type<T>(*block);
+            }
         }
     }
     void assigned(const void* field) noexcept {

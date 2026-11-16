@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <exception>
@@ -156,9 +157,21 @@ template<class S, class Field> class PreparedWrite {
     friend class FieldSlot<S, Field>;
     typename S::lease_context context_;
     Field* field_;
-    detail::FieldValueType<Field> value_;
+    using Value = detail::FieldValueType<Field>;
+    static constexpr bool plain = std::same_as<Field, Value>;
+    using Capture = std::conditional_t<plain, std::array<std::byte, sizeof(Field)>, Value>;
+    Capture value_;
+    static Capture capture(const Value& value) {
+        if constexpr (plain) {
+            Capture bytes;
+            std::memcpy(bytes.data(), std::addressof(value), sizeof(Field));
+            return bytes;
+        } else {
+            return value;
+        }
+    }
     PreparedWrite(typename S::lease_context context, Field* field, const detail::FieldValueType<Field>& value)
-        : context_(std::move(context)), field_(field), value_(value) {}
+        : context_(std::move(context)), field_(field), value_(capture(value)) {}
 public:
     PreparedWrite(const PreparedWrite&) = delete;
     PreparedWrite& operator=(const PreparedWrite&) = delete;
@@ -171,11 +184,11 @@ public:
         if (field_ == nullptr) {
             std::terminate();
         }
-        if constexpr (requires { field_->install(value_); }) {
+        if constexpr (!plain) {
             field_->install(value_);
         } else {
             static_assert(base::PlainValue<Field>);
-            std::memcpy(field_, std::addressof(value_), sizeof(Field));
+            std::memcpy(field_, value_.data(), sizeof(Field));
         }
         context_.assigned(field_);
         field_ = nullptr;

@@ -3,7 +3,49 @@
 16 November 2026. First ordinary-memory implementation; no production
 generation/file-provider integration is claimed.
 
-## Platform results
+## Plain-value preparation used by radix-map
+
+Prepared plain writes now capture the exact object representation, preserving
+padding independently of the source's later mutation and token moves. Runtime
+reference captures still retain their ownership. The updated 54-check suite
+passed Debug and Release on all seven platforms in
+`~/.gci/runs/20261116-232957-7cxuipqo/summary.json`, manifest
+`7410289529e412fc0f69e6596a9e4bc8e4ee40b6c2a5a00dc2bce4167cb5b81f`.
+Clang ASan/UBSan passed the same suite in
+`~/.gci/runs/20261116-234314-4p34d8me/summary.json`, same manifest.
+
+## Shared-pointer test binding
+
+The added `testing::SharedStore` is a genuinely allocation-only provider over
+shared ownership; it does not reuse PlainStore's implementation. Runtime
+handles/leases may pin allocations. Persistent fields are eight-byte IDs and
+typed persistent payloads still require StoreObject. A separate SharedObject
+heap helper tests nontrivial nonthrowing destructors without relaxing that rule.
+
+The expanded suite passed **53 CTest checks in both Debug and Release on all
+seven targets** listed below. This includes five allocation conformance cases
+on the shared world; construction, last-owner destruction and constructor
+failure; lawful exact cloning of reference-bearing objects; prepared array
+slots; stale epochs and identity reuse; ownership/type checks; zero-allocation
+reads; concurrent snapshot reads during publication; and byte-allocation
+round-trips. Source and installed consumers use SharedStore without GoogleTest
+linkage. New headers also compile individually with warnings treated as errors.
+
+Full-matrix evidence:
+`~/.gci/runs/20261116-225232-egm5jxk5/summary.json`, manifest
+`7b23f98064d0d3d9da969f82f22d3ea3f6d6635ab75016c4fa30627157c10efa`.
+
+Clang AddressSanitizer/UndefinedBehaviorSanitizer passed the same 53 checks:
+`~/.gci/runs/20261116-225434-e9olh4co/summary.json`, manifest
+`a72c33f854c23c17aa8606e3957c38b91e1a600947e06fc451aaacad0d45b0a4`.
+
+The byte-reference conformance case also exposed and fixed an existing checked
+store assignment issue: a variable-size byte allocation is an opaque handle,
+not a typed one-byte object. Assignment now checks identity/domain/visibility;
+typed reads still validate exact type/extent. No base admissibility rule changed.
+Radix-map itself remains unimplemented; these are provider/support results.
+
+## Original platform acceptance baseline
 
 GCI ran the same working-source bundle, including explicit base and testing
 dependencies, concurrently across these targets. All **37 CTest checks passed

@@ -78,6 +78,28 @@ Plain compiles out type/holder/lease diagnostics; normal preconditions apply.
 Persistence, generation integration, reclamation, cross-process synchronization,
 named roots and query searching are outside this implementation.
 
+## Shared-pointer allocation-only test world
+
+`gyldan/store/testing/shared_store.h` supplies `testing::SharedStore`, a checked
+AllocationStore with runtime shared ownership, immutable snapshot directories
+and eight-byte stored fixed-reference IDs. It has no copied-reference aliases
+and does not depend on PlainStore or a generations implementation. It can be
+used with BasicWorld and the exported allocation conformance suite.
+
+`testing::SharedObject<T>` constructs an actual T in aligned zero-filled
+storage; shared aliasing ownership retains its typed destructor. Final release
+calls destroy_at and frees the allocation. Its heap-only NoVtableOrVirtualBase
+predicate allows nontrivial nonthrowing destructors. SharedStore itself still
+requires base StoreObject for every typed persistent payload; shared_ptr fields
+and resource-owning heap test objects never enter stored nodes. Runtime handles
+and leases can extend allocation ownership beyond store destruction, but reads
+still require a live store/view. All allocation records are retained at least
+until store destruction, matching the ordinary-memory lifetime contract.
+
+Stored variable-size byte references are allocation handles, so assignment
+validates identity/domain rather than demanding a one-byte extent. Typed
+access retains its exact type/extent validation.
+
 ## Build and test
 
 ```cmake

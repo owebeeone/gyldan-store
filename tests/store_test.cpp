@@ -7,6 +7,7 @@
 #include <gyldan/testing/worlds.h>
 #include <gyldan/store/testing/allocation_conformance.h>
 #include <gyldan/store/testing/copying_conformance.h>
+#include <gyldan/store/testing/shared_store.h>
 #include "allocation_probe.h"
 
 namespace gs = gyldan::store;
@@ -53,7 +54,9 @@ static_assert(gs::StoreWorld<FixedWorld>);
 static_assert(gs::HeldValue<FixedOnly::fixed_ref<std::byte>, FixedOnly>);
 static_assert(!gs::HeldValue<gs::PlainStore::ref<std::byte>, FixedOnly>);
 static_assert(gs::HeldValue<gb::Fixed<gb::WireU64>, FixedOnly>);
-using AllocationWorlds = gt::WorldList<PlainWorld, CheckedWorld, FixedWorld>;
+struct SharedWorld : gs::BasicWorld<gs::testing::SharedStore> { static constexpr std::string_view name = "Shared"; };
+static_assert(gs::AllocationStore<SharedWorld::store> && !gs::CopyingStore<SharedWorld::store>);
+using AllocationWorlds = gt::WorldList<PlainWorld, CheckedWorld, FixedWorld, SharedWorld>;
 namespace gyldan::store::testing {
 INSTANTIATE_TYPED_TEST_SUITE_P(Providers, AllocationConformance, ::AllocationWorlds, gt::WorldNames);
 INSTANTIATE_TYPED_TEST_SUITE_P(Providers, CopyingConformance, ::Worlds, gt::WorldNames);

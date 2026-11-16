@@ -84,6 +84,25 @@ TYPED_TEST_P(AllocationConformance, CopyPreservesPadding) {
     auto copy = Ref::copy(tx, *source.ref.read(tx));
     EXPECT_EQ(std::memcmp(copy.ref.read(tx), source.ref.read(tx), sizeof(PaddedRecord)), 0);
 }
+template<class S> struct ByteHolder {
+    typename S::template stored_fixed_ref<std::byte> bytes;
+};
+TYPED_TEST_P(AllocationConformance, StoredByteAllocationRoundTrip) {
+    using W = TypeParam;
+    using S = typename W::store;
+    using Bytes = typename S::template fixed_ref<std::byte>;
+    using Holder = typename S::template fixed_ref<ByteHolder<S>>;
+    auto store = W::make_store();
+    auto tx = W::begin(*store);
+    auto bytes = Bytes::allocate(tx, base::ByteCount::bytes(19), base::Alignment::word());
+    bytes.object.with_bytes([](auto span) { span.back() = std::byte{47}; });
+    auto holder = Holder::create(tx, [&](auto& object) { object.bytes.store(tx, bytes.ref); });
+    auto view = W::publish(*store, std::move(tx));
+    auto loaded = holder.ref.read(view)->bytes.load(view);
+    EXPECT_EQ(loaded, bytes.ref);
+    EXPECT_EQ(loaded.read_bytes(view).size(), 19U);
+    EXPECT_EQ(loaded.read_bytes(view).back(), std::byte{47});
+}
 REGISTER_TYPED_TEST_SUITE_P(AllocationConformance, ZeroCreationCopyAndNull, BytesAndRollback,
-    NamedAllocationRefusals, CopyPreservesPadding);
+    NamedAllocationRefusals, CopyPreservesPadding, StoredByteAllocationRoundTrip);
 } // namespace gyldan::store::testing

@@ -71,6 +71,14 @@ adapter, so a generations adapter can supply them without polluting structure
 algorithms. Naming a reference family never requires T to be complete; access
 and creation operations impose base's StoreObject constraint when instantiated.
 
+The reusable heap-only `testing::SharedStore` supplies an independent checked
+AllocationStore binding. Its runtime references use shared ownership and are
+not literal types; generic structures must not require constexpr runtime
+reference construction. Stored fixed references remain eight-byte zero-null
+big-endian IDs, and persistent payloads retain StoreObject restrictions.
+`testing::SharedObject<T>` separately tests heap-only constructors/nontrivial
+nonthrowing destructors under NoVtableOrVirtualBase; it is not a stored payload.
+
 ## Copied runtime reference
 
 The following declarations describe `S::ref<T>`. `transaction` and `published`
@@ -154,6 +162,11 @@ Runtime references may carry checking-only domain metadata. An eight-byte
 stored reference does not acquire a hidden domain field; loading it interprets
 the word in the holder's store. Conformance does not demand impossible origin
 recovery from a bare ID word.
+
+`fixed_ref<std::byte>` is an opaque allocation handle, including variable-size
+byte allocations and erased typed allocations. Assigning such a reference
+checks identity/domain/visibility rather than requiring a one-byte extent.
+Subsequent typed access still performs exact type/extent checks.
 
 ## Fixed runtime reference and allocation results
 

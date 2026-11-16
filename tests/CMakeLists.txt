@@ -1,4 +1,4 @@
-add_executable(store_tests store_test.cpp allocation_probe.cpp)
+add_executable(store_tests store_test.cpp shared_store_test.cpp allocation_probe.cpp)
 target_link_libraries(store_tests PRIVATE gyldan::store gyldan::testing GTest::gtest_main)
 set_target_properties(store_tests PROPERTIES CXX_EXTENSIONS OFF)
 if(MSVC)
