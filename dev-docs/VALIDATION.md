@@ -55,14 +55,14 @@ for the C++ suite, followed by package installation.
 | GCI target | Actual environment/compiler |
 | --- | --- |
 | rpi | Native ARM64 Debian, GCC 14.2.0, zt-rpi |
-| win-x86 | Windows x64, MSVC 19.44.35228.0, zt-dabeest |
-| win-x86-magenta | Windows x64, MSVC 19.33.31630.0, zt-magenta |
-| macos-arm | Native macOS ARM64, Apple Clang 21.0.0.21000099, zt-macbook |
-| macos-x86 | macOS x86_64 under Rosetta, same Apple Clang, zt-macbook |
-| wsl-gcc | WSL Linux x86_64, GCC 14.3.0, zt-dabeest |
-| wsl-clang | WSL Linux x86_64, Clang 18.1.8, zt-dabeest |
+| win11-x64-ntfs | Windows x64, MSVC 19.44.35228.0, Windows 11 |
+| win10-x64-ntfs | Windows x64, MSVC 19.33.31630.0, Windows 10 |
+| macos-arm | Native macOS ARM64, Apple Clang 21.0.0.21000099, macOS |
+| macos-x86 | macOS x86_64 under Rosetta, same Apple Clang, macOS |
+| wsl-gcc | WSL Linux x86_64, GCC 14.3.0, Windows 11 |
+| wsl-clang | WSL Linux x86_64, Clang 18.1.8, Windows 11 |
 
-The win-x86 aliases select x64, not 32-bit builds. Rosetta testing does not
+The win11-x64-ntfs aliases select x64, not 32-bit builds. Rosetta testing does not
 substitute for a separate physical Intel Mac.
 
 Controller evidence: `~/.gci/runs/20261116-201430-t70bqooo/summary.json` and

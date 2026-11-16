@@ -535,6 +535,6 @@ is settled by GEN-90 through GEN-96; it is an integration check, not an open
 requirement decision.
 
 The owner accepted one to eight nonzero bytes for ObjectType names. The
-MacBook packing is retained; embedded NUL is rejected as `zero_in_name`.
+reference packing is retained; embedded NUL is rejected as `zero_in_name`.
 This resolves the prior name-domain ambiguity. Implementation and integration
 evidence remain required for all selected API contracts.

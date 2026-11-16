@@ -11,7 +11,7 @@ context and requires Owner to be exactly the containing field type. This lets
 a composed stored-root/reference facade prepare its private fields through
 the ordinary Store tokens; it exposes no mutable address or new write path.
 
-## Relationship to the MacBook implementation
+## Relationship to the macOS reference implementation
 
 Keep the existing `read`, `write`, `create`, `remove`, `load`, `store`, `as`,
 `is_null` and `null` vocabulary. Keep zero-null stored words, stable copied
@@ -435,7 +435,7 @@ The public spelling is fixed as `ObjectType::named(std::string_view)`,
 `static constexpr ObjectType store_type = ObjectType::named("leaf");`.
 
 The accepted name domain is one to eight **nonzero bytes**, using
-the MacBook's existing shift-by-eight/append packing. This preserves ordinary
+the macOS reference implementation's existing shift-by-eight/append packing. This preserves ordinary
 name identities. It excludes the old collisions between a name and the same
 name with leading zero bytes, and excludes names mapping to reserved zero.
 `ObjectTypeFault` has `zero_in_name` beside `empty_name` and

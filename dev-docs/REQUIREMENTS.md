@@ -288,7 +288,7 @@ mutable-lease/prepared-slot operations and reusable StoreWorld contract.
 It supersedes the older illustrative signatures previously in this section.
 The behavior requirements above remain authoritative.
 
-The selected vocabulary preserves the MacBook reference implementation's
+The selected vocabulary preserves the macOS reference implementation's
 `read`, `write`, `create`, `remove`, `load`, `store`, `as` and null operations.
 Read-only results retain their existing const-reference/pointer forms; mutable
 access uses checked-capable write leases. Stored extraction/assignment names

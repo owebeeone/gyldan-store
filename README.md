@@ -114,7 +114,7 @@ presets enable pinned GoogleTest fetching.
 cmake --preset debug -DGYLDAN_DEPENDENCY_ROOT=..
 cmake --build --preset debug
 ctest --preset debug
-gyldan-gci --repo gyldan-store --dependency gyldan-base=gyldan-base --dependency gyldan-testing=gyldan-testing --platforms rpi,win-x86,win-x86-magenta,macos-arm,macos-x86,wsl-gcc,wsl-clang --parallel
+gyldan-gci --repo gyldan-store --dependency gyldan-base=gyldan-base --dependency gyldan-testing=gyldan-testing --platforms rpi,win11-x64-ntfs,win10-x64-ntfs,macos-arm,macos-x86,wsl-gcc,wsl-clang --parallel
 ```
 
 Conformance headers under gyldan/store/testing require both gyldan::store and
