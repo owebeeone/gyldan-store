@@ -78,9 +78,10 @@ neighbours' links changing.
   as a child that is a leaf at one level and a branch above it. A store built
   for checking still refuses a read as a type the object is not.
 - **STORE-18.** An object's type names itself to the store with an **object
-  type**: a value made from a name of one to eight characters. Two names give
+  type**: a value made from a name of one to eight nonzero bytes. Two names give
   equal object types exactly when the names are equal. Making one from an
-  empty name, or from a longer one, is refused with a named reason, and at
+  empty name, a longer one, or one containing a zero byte is refused with a
+  distinct named reason for each, and at
   compile time where the name is a constant. There is one more value, no
   type, which is what zero-filled memory holds; no name gives it. An object
   type is plain data of eight bytes, so a store can record it with an object.
@@ -280,230 +281,19 @@ neighbours' links changing.
   structure's test against a model that another repository runs takes the
   same world.
 
-## Interface (proposed)
+## Interface contract
 
-Namespace `gyldan::store`. A store is a traits class, `S` below. It supplies
-two transaction types and the reference types.
+[API.md](API.md) selects the public names, signatures, associated types,
+mutable-lease/prepared-slot operations and reusable StoreWorld contract.
+It supersedes the older illustrative signatures previously in this section.
+The behavior requirements above remain authoritative.
 
-```cpp
-// S::transaction   the open transaction: reads and writes
-// S::published     a published transaction: reads only
-//   both offer:    TransactionNumber number() const noexcept;   // STORE-8: this store's own numbers
-//
-// S::ref<T>, S::stored_ref<T>               references to copied objects
-// S::fixed_ref<T>, S::stored_fixed_ref<T>   references to fixed objects
-//
-// S::checking      a constant of type Checking: whether the store is built for checking (STORE-32)
-
-enum class Checking { checked, unchecked };
-
-class TransactionNumber : public base::TypedNumber<TransactionNumber, std::uint64_t>;   // STORE-8
-
-template<class S> concept AllocationStore = /* transaction, published, fixed_ref, stored_fixed_ref, checking */;
-template<class S> concept CopyingStore    = AllocationStore<S> /* and ref, stored_ref */;
-```
-
-The reference to a copied object, `S::ref<T>`. Every operation that reaches an
-object takes the transaction (STORE-6):
-
-```cpp
-template<class T>                                          // T need not be complete here (STORE-5);
-class ref {                                                // each operation requires base::StoreObject<T>
-public:
-    constexpr ref() noexcept;                              // null
-    static constexpr ref null() noexcept;
-    constexpr bool is_null() const noexcept;
-    friend constexpr bool operator==(ref, ref) noexcept;
-
-    template<class U> constexpr ref<U> as() const noexcept;   // a named change of type (STORE-9)
-
-    // Each of these throws InvalidReference for null; readonly and writable
-    // also throw it when the transaction has no object (STORE-14).
-    // Resolving a target not yet admitted by this provider can propagate its
-    // attachment or validation exception in either checking form (STORE-13).
-    const T& readonly(const published&) const;             // STORE-12, STORE-15
-    const T& readonly(const transaction&) const;           // STORE-11, STORE-15
-    T&       writable(transaction&) const;                 // STORE-21
-
-    template<std::invocable<T&> Initialise>
-    static Created<ref, T> create(transaction&, Initialise&&);   // STORE-24
-
-    Removal remove(transaction&) const;                    // STORE-25: absent if there is no object
-};
-```
-
-The stored form, `S::stored_ref<T>`, is what an object holds. It offers the
-same operations, so that a structure writes `leaf.next.readonly(tx)`, and it
-is assigned only through the transaction (STORE-22):
-
-```cpp
-template<class T>                                          // as ref: T need not be complete here
-class stored_ref {                                         // 8 bytes; zero is null
-public:
-    stored_ref() noexcept = default;
-    stored_ref(const stored_ref&) = delete;
-    stored_ref& operator=(const stored_ref&) = delete;
-
-    ref<T> get() const noexcept;                           // the reference it holds
-
-    void assign(transaction&, ref<T>);                     // the holder must be the transaction's own
-    void clear(transaction&);                              // assign null
-
-    const T& readonly(const published&) const;
-    const T& readonly(const transaction&) const;
-    T&       writable(transaction&) const;
-
-    template<std::invocable<T&> Initialise>
-    T&   create(transaction&, Initialise&&);               // create an object and assign its reference
-    Removal remove(transaction&);                          // remove the object and clear
-};
-```
-
-The reference to a fixed object, `S::fixed_ref<T>`:
-
-```cpp
-template<class T>
-class fixed_ref {
-public:
-    constexpr fixed_ref() noexcept;                        // null
-    constexpr bool is_null() const noexcept;
-    friend constexpr bool operator==(fixed_ref, fixed_ref) noexcept;
-
-    // A store built for checking throws InvalidReference, no_object, for an
-    // object created after the transaction given (STORE-14).
-    const T* readonly(const published&) const;             // null for null
-    const T* readonly(const transaction&) const;
-    T*       writable(transaction&) const;                 // STORE-26: only in the creating transaction
-
-    // Each of the next three throws AllocationRefused (STORE-29).
-    // A new fixed object, zero-filled then value-initialised.
-    static Allocated<fixed_ref, T> create(transaction&);
-    // A new fixed object that is a byte-for-byte copy of `from` (STORE-28).
-    static Allocated<fixed_ref, T> copy(transaction&, const T& from);
-    // For fixed_ref<std::byte>: `size` zero-filled bytes at `alignment`, for
-    // data whose size is known only when it is written.
-    static Allocated<fixed_ref, T> allocate(transaction&, base::ByteCount size, base::Alignment alignment);
-
-    template<class U> constexpr fixed_ref<U> as() const noexcept;   // a named change of type
-};
-// stored_fixed_ref<T>: get, assign(transaction&, fixed_ref<T>), clear(transaction&),
-// readonly and writable, as stored_ref.
-```
-
-Both fixed and copied reference families, including their stored forms and
-access wrappers, preserve the admission exceptions of STORE-13. Access that
-may attach or perform required first-use validation of a target is not
-unconditionally `noexcept`, even in an unchecked store. Extracting a runtime
-reference from an already available
-stored word does not itself resolve its target; pure extraction, null tests
-and identity-preserving conversions keep their stated exception guarantees.
-
-What a structure holds for its user (STORE-16, STORE-17). `Value` names the
-runtime form:
-
-```cpp
-// Plain data, S::fixed_ref<T>, or, on a CopyingStore, S::ref<T>. A reference
-// of S is always taken as a reference, never as plain data.
-template<class Value, class S>
-concept HeldValue = /* a reference of S, or base::PlainValue<Value> */;
-
-// The form held in an object: Value itself for plain data, S::stored_ref<T>
-// for S::ref<T>, S::stored_fixed_ref<T> for S::fixed_ref<T>.
-template<class S, HeldValue<S> Value> using Held = /* ... */;
-// What a read gives: `const Value&`, in place, for plain data; the runtime
-// form, by value, for a reference.
-template<class S, HeldValue<S> Value> using ReadValue = /* ... */;
-
-template<class S, HeldValue<S> Value>
-ReadValue<S, Value> read_held(const Held<S, Value>&) noexcept;
-template<class S, HeldValue<S> Value>                      // the holder must be the transaction's own (STORE-22)
-void write_held(typename S::transaction&, Held<S, Value>&, const Value&);
-```
-
-Results are named types, not pairs:
-
-```cpp
-template<class Ref, class T> struct Created   { Ref ref; T& object; };
-template<class Ref, class T> struct Allocated { Ref ref; T* address; };
-enum class Removal { removed, absent };
-```
-
-A refusal has a named reason (STORE-14, STORE-19, STORE-29, STORE-41):
-
-```cpp
-enum class ReferenceFault {
-    null_reference,          // an operation through a null reference to a copied object
-    no_object,               // the transaction given has no object for the reference
-    // detected by a store built for checking:
-    other_type,              // a read of an object as a type it is not
-    other_size,              // a read of an object as a type of another size (STORE-19)
-    holder_not_own,          // STORE-22
-    used_after_transaction,  // STORE-23
-    wrong_transaction,       // no transaction, or one that is not this store's open one
-};
-class InvalidReference : public std::logic_error {
-public:
-    ReferenceFault fault() const noexcept;
-};
-
-enum class AllocationFault { zero_size, too_large, alignment_too_large, no_room };   // STORE-29
-class AllocationRefused : public std::runtime_error {
-public:
-    AllocationFault fault() const noexcept;
-};
-```
-
-An object type (STORE-18):
-
-```cpp
-class ObjectType {                                           // plain data of eight bytes
-public:
-    static constexpr ObjectType of(std::string_view name);   // one to eight characters; throws InvalidObjectType
-    static constexpr ObjectType none() noexcept;             // no type: what zero-filled memory holds
-    constexpr bool is_none() const noexcept;
-    friend constexpr bool operator==(ObjectType, ObjectType) noexcept;
-};
-enum class ObjectTypeFault { empty_name, name_too_long };
-class InvalidObjectType : public std::invalid_argument {
-public:
-    ObjectTypeFault fault() const noexcept;
-};
-```
-
-An object's type names itself with one, so that a checking store can refuse
-a read as another type, including a read through a reference whose type was
-changed with `as` (STORE-9):
-
-```cpp
-struct Leaf {
-    static constexpr store::ObjectType store_type = store::ObjectType::of("leaf");
-    // ...
-};
-```
-
-How a transaction is opened and published is not part of what a structure
-sees. The plain store and the test store offer it as:
-
-```cpp
-class PlainStore {            // and TestStore, with the additions of STORE-41
-public:
-    static constexpr Checking checking = Checking::unchecked;   // TestStore: checked
-    published   latest() const;               // the newest published transaction
-    transaction begin();                      // one open transaction at a time
-    published   publish(transaction&&);       // it becomes the newest published transaction
-    void        abandon(transaction&&);       // STORE-27
-};
-```
-
-The world a test over any store is written against (STORE-44). It is a
-header among this repository's tests, with the conformance suite:
-
-```cpp
-// `World::store`, an AllocationStore, and a way to open, publish, abandon and
-// hold a transaction on it, as PlainStore offers one: begin(),
-// publish(transaction&&), abandon(transaction&&) and latest().
-template<class World> concept StoreWorld = /* ... */;
-```
+The selected vocabulary preserves the MacBook reference implementation's
+`read`, `write`, `create`, `remove`, `load`, `store`, `as` and null operations.
+Read-only results retain their existing const-reference/pointer forms; mutable
+access uses checked-capable write leases. Stored extraction/assignment names
+its transaction. The owner accepted one to eight nonzero bytes for object-type names; STORE-18
+and API.md record that domain.
 
 ## Tests required
 

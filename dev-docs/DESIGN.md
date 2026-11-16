@@ -1,9 +1,11 @@
 # gyldan-store design
 
-Status: 16 November 2026. Design for implementation, not an implemented or
-benchmarked API. [REQUIREMENTS.md](REQUIREMENTS.md) is authoritative. Names of
-new types and methods below are proposed; their required behavior is traced to
-the requirements. Implementation context is this document, the requirements,
+Status: 16 November 2026. First ordinary-memory providers and reusable suites
+implemented; see [VALIDATION.md](VALIDATION.md) for evidence and scope.
+[REQUIREMENTS.md](REQUIREMENTS.md) is authoritative for behavior;
+[API.md](API.md) selects public names/signatures and supersedes older API
+sketches. Provider integration still needs implementation evidence.
+Implementation context is this document, the requirements, the API contract,
 the applicable [coding rules](../../dev-docs/CPP_CODING_STANDARDS.md), and only
 the store-related rows in the [contract record](../../dev-docs/DEPENDENCY_CONTRACTS.md).
 
@@ -37,7 +39,7 @@ mode or an inheritance dependency on a concrete implementation.
 
 | Capability | Required associated types and operations | Users |
 | --- | --- | --- |
-| Both | `transaction`, `published`, `TransactionNumber`, `ObjectType`, byte-count/alignment types, read/write access leases, fixed runtime/stored reference families, fixed allocation and initialization | All structures; generations implements this allocation subset |
+| Both | `transaction`, `published`, `TransactionNumber`, `ObjectType`, byte-count/alignment types, const read borrows and mutable write leases, fixed runtime/stored reference families, fixed allocation and initialization | All structures; generations implements this allocation subset |
 | Copying only | Runtime/stored copied-reference families, create, first-write copy, remove | B+ tree and grow-list; object-table provides the production adapter |
 | Test binding administration | `latest`, `begin`, `publish`, `abandon`; operation counters and fault policy in the checking binding | Tests and assembly code, never a structure's algorithm |
 
@@ -61,9 +63,8 @@ including different lengths give different identities, and zero bytes mean
 refusals, evaluated at compile time for constant names. Representation cannot
 depend on registration order, process addresses or hash iteration. Each stored
 type supplies its name; the checking binding separately records its type and
-size and distinguishes wrong-type from wrong-size access (STORE-19). The
-accepted character repertoire needs confirmation before freezing the encoding;
-see [remaining coordination](#remaining-coordination).
+size and distinguishes wrong-type from wrong-size access (STORE-19). The accepted domain is one to eight nonzero bytes, preserving the reference
+packing while excluding zero-byte collisions.
 
 ## References and access
 
@@ -84,15 +85,15 @@ segment-pointer packing inside that required word.
 
 | Operation | Semantic result and lifetime |
 | --- | --- |
-| Copied `readonly(tx)` | Read lease on the version selected by `tx`; no payload copy. Null, removed or invisible reference is a named fault. |
-| Copied `writable(tx)` | Write lease on the open transaction's version. First request clones it and changes its private binding once; later requests return the same version. |
+| Copied `read(tx)` | Const reference to the version selected by `tx`; no payload copy. Null, removed or invisible reference is a named fault. |
+| Copied `write(tx)` | Write lease on the open transaction's version. First request clones it and changes its private binding once; later requests return the same version. |
 | Copied `create(tx, initialize)` | Zero-filled owned storage, initialization, then a runtime reference and write lease. Failure exposes no reference. |
 | Copied `remove(tx)` | Null is a named fault; a non-null missing object returns absent without change. Otherwise the open state loses it and already published states retain it. |
-| Fixed `readonly(tx)` | Read lease on the same immutable allocation; a null fixed reference gives an empty lease/null address. Checking bindings refuse a reference created after the supplied transaction with the copied-reference no-object reason; unchecked bindings need not test that. |
-| Fixed `writable(tx)` | Write lease only if this open transaction created the allocation and the binding permits its mutation. |
+| Fixed `read(tx)` | Const pointer to the same immutable allocation; a null fixed reference gives a null address. Checking bindings refuse a reference created after the supplied transaction with the copied-reference no-object reason; unchecked bindings need not test that. |
+| Fixed `write(tx)` | Write lease only if this open transaction created the allocation and the binding permits its mutation. |
 | Fixed `create` / byte allocation | Zero-filled aligned bytes with a typed size. Typed initialization completes before the initialized object is exposed. |
 | Fixed `copy(tx, source)` | A new allocation equal to the source byte for byte, including stored reference words, which retain their meaning; the source is unchanged (STORE-28). |
-| Stored `get`, `assign`, `clear` | Obtain or change its runtime meaning through a transaction-bound owner lease; assignment requires the holder to be owned by the open transaction. |
+| Stored `load(tx)`, `store(tx, ref)`, `clear(tx)` | Obtain or change its runtime meaning with an explicit transaction; assignment requires the holder to be owned by the open transaction. |
 
 ### Available targets and cold segment attachment
 
@@ -128,9 +129,10 @@ into a reference fault or store-allocation refusal. Named provider damage errors
 including checksum failure, remain distinct from genuine I/O failures. The
 consuming storage boundary receives that exception; the higher binding owns
 any translation, including Python's boundary. Store needs no files dependency
-or provider error type import. Pure extraction of a runtime reference from an
-already available stored word does not admit its target and may keep its
-existing `noexcept` guarantee.
+or provider error type import. Pure extraction of a runtime reference from an already available stored word
+does not admit its target. Public `load(tx)` may validate the checked context
+and holder, so it is not unconditionally `noexcept`; already-validated private
+word extraction can remain nonthrowing.
 
 Pure runtime null/equality tests do not reach an object and need no transaction.
 A named copied-reference type change preserves identity without resolving the
@@ -139,11 +141,10 @@ object (STORE-9). The reference family can be named for an incomplete type;
 stored self-reference. Checked typed access still diagnoses the actual stored
 type and extent after a named conversion.
 
-A stored field is always reached through its containing object's lease. The
-requirements' bare `get()` spelling is therefore a representation extraction
-inside an already validated owner access, not a way to read arbitrary store
-memory without a transaction. A direct standalone spelling, if supplied, is
-`get(tx)`; structures must not depend on an unvalidated stored-field address.
+Stored extraction is `load(tx)` and assignment is `store(tx, ref)` or
+`clear(tx)`. The containing object's supported read or mutable access supplies
+the field lifetime. The transaction selects/checks the context; an arbitrary
+unvalidated stored-field address is not a supported shortcut.
 
 The transaction selects the snapshot and validates the provenance available in
 the reference and owner. The supplied checking store retains a domain token and
@@ -161,37 +162,37 @@ even if obtaining writable access does not mutate it. An expired borrow cannot
 substitute for resolving the runtime reference again. A write lease is invalid
 at publication, abandonment, removal or replacement of its object.
 
-### Reconciling checked use with the example signatures
+### Checked mutable access and preserved const reads
 
-STORE-23 and STORE-41 require detection of use after transaction completion.
-The proposed `T&`/`T*` returns in the requirements cannot alone detect an
-arbitrary later native load or store through an escaped alias. The design uses
-policy-neutral `ReadLease<T>` and `WriteLease<T>` types in both checked and
-unchecked bindings. Every lease operation in the checked binding validates
-its owner, lifetime token, object identity, type, extent and access mode before
-granting access. The unchecked specialization removes those checks without
-changing the structure source.
+The public signatures are selected in API.md. Preserve the reference
+implementation's const-reference copied reads and nullable const-pointer fixed
+reads, with the lifetimes of STORE-15. No mandatory ReadLease or callback-only
+read API is introduced.
 
-Proposed mutable access uses a scoped callback (`lease.with_object(...)`) or a
-field accessor. Its callback may not save a writable pointer/reference/view
-or return one; result constraints reject those mutable aliases. Capturing one
-into arbitrary external C++ state cannot be proven absent by ordinary type
-traits, so targeted source checks and review enforce that boundary. This does
-not prohibit STORE-15 read-only borrows or the in-place `const Value&` in
-STORE-17: a read lease can expose that read-only result with its transaction's
-documented lifetime. A structure's public view must preserve that lifetime,
-including after its temporary cursor advances or is destroyed when its own
-requirements grant this. The store cannot intercept arbitrary native memory
-access; conformance provokes stale mutable use through supported lease
-operations. Exact lease/callback syntax remains an integration proposal, not
-a requirement for callback-only reading.
+Mutable `T&`/`T*` results cannot detect arbitrary later writes through escaped
+aliases. Both policies therefore return `WriteLease<T, S>` from `write(tx)`.
+Its checked operations validate owner, transaction lifetime, object/version,
+type, extent and mode. `with_object` accepts a void-returning callback and
+`slot(member)` prepares a typed field operation. Callback code must not retain
+a mutable native alias or invalidate its own transaction/holder. Ordinary C++
+cannot prevent every captured pointer escape; source checks/review enforce the
+precondition and conformance exercises supported lease operations.
+
+Published read borrows remain valid and unchanged while their store and
+published transaction live. Open read borrows expire when that object is next
+obtained to change, removed, or the transaction ends. A structure must preserve
+those lifetimes when returning in-place plain values or cursor results.
+
+Exact names are no longer open integration choices. A provider finding a
+necessary change must record an API amendment rather than introduce a parallel
+spelling. Selecting this contract does not claim compiled provider validation.
 
 ### Object layout and cloning
 
 `base::StoreObject` is the single structural admissibility rule. Its standard
 layout/trivial destruction constraints alone do not reflect all members or
 prove that no raw address is present; base owns that admissibility problem.
-A proposed binding mechanism, `ObjectLayout<T>`, can describe deterministic
+The selected binding hook, `ObjectLayout<T, S>`, can describe deterministic
 initialization and semantic cloning for scalar fields, stored references and
 fixed arrays where the binding needs it. It is not a new universal requirement
 that every admissible caller type declare a schema. Prefer supported/default
@@ -204,8 +205,8 @@ operations. Fixed-object copy additionally preserves the entire representation
 byte for byte as STORE-28 requires. Its destination is in the same store, so
 the copied stored words retain their reference meanings; no relocation-specific
 rewrite may change those bytes. The binding must establish valid C++ object
-lifetimes independently of the byte equality requirement. The per-type clone is
-deterministic and nonthrowing after its preparation checks. A structure supplies
+lifetimes independently of the byte equality requirement. Lifetime/cloning hooks run during fallible preparation. Final prepared
+installation is nonthrowing; a failed clone exposes no changed binding. A structure supplies
 its own node layout; the store owns the protocol.
 
 ### Values held by structures
@@ -273,7 +274,7 @@ unchanged. The shared protocol is:
 3. Install prepared scalar/reference changes without allocation, new lookups,
    user callbacks or throwing checks; then return the new runtime root.
 
-The proposed `PreparedWrite` / prepared-slot token binds a checked holder lease,
+The selected `PreparedWrite<S, Field>` token binds a checked holder lease,
 field range, transaction lifetime and already validated target. Installation
 is `noexcept` while the preparation's lifetime remains valid. Mutating a slot
 through the ordinary checked API outside this path may still raise a named
@@ -393,23 +394,23 @@ there is no truncation or integer wraparound.
 
 ## Header and test structure
 
-| Proposed path | Cohesive responsibility |
+| Implemented path | Cohesive responsibility |
 | --- | --- |
 | `include/gyldan/store/types.h` | Transaction/type identities and named results/faults |
 | `concepts.h` | AllocationStore and CopyingStore requirements, without binding implementations |
-| `access.h` | Policy-neutral leases, prepared mutation and lifetime rules |
+| `reference.h` | Runtime/stored references, held-value policy, provider-neutral leases and prepared slots |
 | `layout.h` | Per-object initialization/cloning protocol over base concepts |
-| `plain_store.h` | Plain store facade and transaction state |
-| `detail/plain_state.h` | Heap blocks, dense directories, publication and deterministic positions |
-| `test_store.h` | Fault schedule, relocation and counters over the plain behavior |
+| `plain_store.h` | Shared plain/checking behavior, transaction state, publication, deterministic positions and test controls |
+| `detail/directory.h` | Private fixed-depth metadata lookup, independent of production radix-map/object-table |
 | `testing/allocation_conformance.h` | Reusable allocation/fixed-reference typed tests |
 | `testing/copying_conformance.h` | Reusable stable-reference/copy/removal typed tests |
 
 These are header-only templates; no user-code preprocessor conditions select
 behavior. Compiler/build configuration chooses standard support and sanitizers.
-All new control-flow bodies are braced. The test-support source-check plan
-must parse all relevant source files, including inactive platform selections,
-rather than rely on a regex or one host compiler. Since this repository has no
+All new control-flow bodies are braced. The shared lexical source guard checks
+all include/test sources and excludes comments/strings; it is not a full C++
+parser or proof of semantic rules. Isolated-header compilation, typed constraints
+and code review complement it. Since this repository has no
 platform implementation, it must not acquire one merely to run its own tests.
 
 ## Acceptance and requirement coverage
@@ -494,10 +495,11 @@ conformance must not demand a hidden origin bit from an ID-only reference.
 
 ## Implementation sequence and handoff
 
-1. Agree the capability/lease/field-clone fixture with one tiny fixed-only and
-   one copied-object example. Confirm names with generations/object-table and
-   the B+ tree, grow-list and radix-map authors before freezing signatures.
-2. Confirm the ObjectType accepted-name domain, then implement semantic types,
+1. Compile the API.md capability/lease/field-clone contract with one tiny
+   fixed-only and one copied-object world. Validate it with the direct providers
+   and consumers; record a necessary amendment explicitly rather than leave
+   signatures unresolved or introduce parallel spellings.
+2. Implement the accepted nonzero-byte ObjectType domain and semantic types,
    fixed-size reference families, HeldValue policies, lawful cloning and
    allocation-refusal atomicity with compile-time rejection tests. Implement
    the StoreWorld concept and a minimal plain fixed-allocation world before
@@ -526,17 +528,13 @@ runtime completion criteria.
 Shared reasons for allocation-free reads and copy counts are in
 [cost and verification](../../dev-docs/DESIGN_RATIONALE.md#cost-and-verification).
 
-Remaining API questions are the exact lease/prepared-slot/field-policy and
-StoreWorld spellings, owned by store with its direct consumers. Sealing timing
+Lease/prepared-slot/field-policy and StoreWorld spellings are selected in
+API.md. Their compilation and provider/consumer integration still need evidence.
+Sealing timing
 is settled by GEN-90 through GEN-96; it is an integration check, not an open
 requirement decision.
 
-STORE-18 leaves the accepted name character repertoire unspecified. Eight
-bytes cannot encode every arbitrary eight-byte sequence plus shorter names
-and a reserved no-type value injectively. The practical impact is ambiguity
-in the complete name domain and persistent type encoding. Store's requirement
-owner must define that domain or approve an encoding-compatible restriction;
-the design does not silently limit names or use a collision-prone hash.
-This blocks freezing the complete ObjectType encoding, not the independent
-transaction/reference work. No source or dependency change is authorized by
-this finding.
+The owner accepted one to eight nonzero bytes for ObjectType names. The
+MacBook packing is retained; embedded NUL is rejected as `zero_in_name`.
+This resolves the prior name-domain ambiguity. Implementation and integration
+evidence remain required for all selected API contracts.
