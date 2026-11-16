@@ -123,9 +123,24 @@ neighbours' links changing.
 - **STORE-12.** A read in a published transaction takes no lock and never
   waits for the writer, and sees the same state whatever is published
   meanwhile.
-- **STORE-13.** A successful read allocates no memory, builds no text and
-  searches no container that grows with the size of the database. This is the
-  cost every other gyldan repository multiplies.
+- **STORE-13.** Once the segments needed by a read are available through
+  this store's own provider, a successful read allocates no memory, builds
+  no diagnostic text and searches no container that grows with the size of
+  the database. Available means mapped in that provider's own segment space
+  or mapped open, with its existing required first-use validation completed;
+  another open's mapping is not sufficient. Both checked and unchecked stores
+  may perform the allocation, resource and validation work required to admit
+  an existing segment not yet available there. This includes a provider's
+  existing deferred first-use body checksum after mapping. The exception
+  permits no arbitrary first-read caches, repeated per-read admission work,
+  or new eager checksum scan of every handle segment. A caller need not
+  explicitly prepare every target before reading it. Admission failure
+  propagates the provider's exception through runtime and stored references,
+  `readonly` operations and their wrappers to the calling storage boundary;
+  named damage errors remain distinct from genuine I/O failures. A higher
+  binding owns translation at its boundary, including Python. gyldan-store
+  imports no file-provider error type. This does not change STORE-12's locking
+  rules, existing provider validation policy, or the transaction selected.
 - **STORE-14.** Every store refuses, with a named reason, reading, obtaining
   to change or removing through a null reference to a copied object. Every
   store also refuses, with another named reason, reading or obtaining to
@@ -304,6 +319,8 @@ public:
 
     // Each of these throws InvalidReference for null; readonly and writable
     // also throw it when the transaction has no object (STORE-14).
+    // Resolving a target not yet admitted by this provider can propagate its
+    // attachment or validation exception in either checking form (STORE-13).
     const T& readonly(const published&) const;             // STORE-12, STORE-15
     const T& readonly(const transaction&) const;           // STORE-11, STORE-15
     T&       writable(transaction&) const;                 // STORE-21
@@ -372,6 +389,14 @@ public:
 // stored_fixed_ref<T>: get, assign(transaction&, fixed_ref<T>), clear(transaction&),
 // readonly and writable, as stored_ref.
 ```
+
+Both fixed and copied reference families, including their stored forms and
+access wrappers, preserve the admission exceptions of STORE-13. Access that
+may attach or perform required first-use validation of a target is not
+unconditionally `noexcept`, even in an unchecked store. Extracting a runtime
+reference from an already available
+stored word does not itself resolve its target; pure extraction, null tests
+and identity-preserving conversions keep their stated exception guarantees.
 
 What a structure holds for its user (STORE-16, STORE-17). `Value` names the
 runtime form:
@@ -526,6 +551,17 @@ template<class World> concept StoreWorld = /* ... */;
   their named reasons and change nothing (STORE-29).
 - Determinism (STORE-30): the same calls twice give the same bytes.
 - A check that a successful read on the plain store allocates nothing.
+- STORE-13: reads of targets admitted by the current provider allocate
+  nothing, build no diagnostic text and make no database-growing search.
+  Providers with segment admission run separate unmapped-target success and
+  failure cases, plus a mapped-but-unverified target whose first body checksum
+  is followed by an ordinary cheap read. Another open mapping the same segment
+  must not bypass the current provider's admission. Exercise actual runtime
+  and stored references and their `readonly` wrappers in both checking forms;
+  success preserves the selected transaction, and failure preserves the
+  original provider exception, including named damage distinct from I/O.
+  These tests require no caller preparation or new eager checksum scan and
+  permit no unrelated first-read cache or repeated admission overhead.
 
 ## Out of scope
 
