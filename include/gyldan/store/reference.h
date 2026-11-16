@@ -218,6 +218,11 @@ public:
         }
         return FieldSlot<S, std::remove_extent_t<Field>>(context_, &(*field_)[static_cast<std::size_t>(offset)]);
     }
+    template<class Member, class Owner = Field> auto member(Member Owner::* pointer) const
+        requires (std::is_class_v<Owner> && std::same_as<Owner, Field>) {
+        context_.validate();
+        return FieldSlot<S, Member>(context_, std::addressof(field_->*pointer));
+    }
 };
 
 // Named provider boundary; structure code receives leases, never constructs

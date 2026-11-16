@@ -5,6 +5,12 @@ ordinary-memory implementations. This resolves older examples in REQUIREMENTS.md
 and DESIGN.md. See VALIDATION.md for tested scope; production provider integration
 is separate. The object-type name domain was accepted by the owner on this date.
 
+17 November addition: `FieldSlot::member(Member Owner::*)` derives a validated
+slot for a subfield of a class-valued field. It preserves the original lease
+context and requires Owner to be exactly the containing field type. This lets
+a composed stored-root/reference facade prepare its private fields through
+the ordinary Store tokens; it exposes no mutable address or new write path.
+
 ## Relationship to the MacBook implementation
 
 Keep the existing `read`, `write`, `create`, `remove`, `load`, `store`, `as`,
