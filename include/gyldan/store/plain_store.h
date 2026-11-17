@@ -19,144 +19,193 @@ namespace gyldan::store {
 // Replaceable host-memory collaborator. Logical placement is independent of
 // the address returned by this policy. Deallocate must not throw.
 struct HostMemory {
-    static std::byte* allocate(base::ByteCount size, base::Alignment alignment) {
-        return static_cast<std::byte*>(::operator new(static_cast<std::size_t>(base::NumberAccess::raw(size)),
-            std::align_val_t(base::NumberAccess::raw(alignment))));
+    static std::byte *allocate(base::ByteCount size, base::Alignment alignment) {
+        return static_cast<std::byte *>(
+            ::operator new(static_cast<std::size_t>(base::NumberAccess::raw(size)),
+                           std::align_val_t(base::NumberAccess::raw(alignment))));
     }
-    static void deallocate(std::byte* address, base::ByteCount, base::Alignment alignment) noexcept {
+
+    static void deallocate(std::byte *address, base::ByteCount,
+                           base::Alignment alignment) noexcept {
         ::operator delete(address, std::align_val_t(base::NumberAccess::raw(alignment)));
     }
 };
 
 enum class Operation { read, create, copy, write, repeated_write, remove, absent, assign, refused };
 enum class TraceCompleteness { complete, truncated };
-struct CallRecord { Operation operation; ObjectType type; TransactionNumber transaction; };
-struct CallTrace { std::vector<CallRecord> records; TraceCompleteness completeness; };
+
+struct CallRecord {
+    Operation operation;
+    ObjectType type;
+    TransactionNumber transaction;
+};
+
+struct CallTrace {
+    std::vector<CallRecord> records;
+    TraceCompleteness completeness;
+};
+
 struct AllocationImage {
     ObjectType type;
     base::ByteOffset position;
     std::vector<std::byte> bytes;
-    friend bool operator==(const AllocationImage&, const AllocationImage&) = default;
+    friend bool operator==(const AllocationImage &, const AllocationImage &) = default;
 };
+
 using CanonicalImage = std::vector<AllocationImage>;
 
 namespace detail {
 enum class Life { open, published, abandoned };
 enum class Kind { copied, fixed };
+
 struct AtomicCounters {
     std::atomic<std::uint64_t> reads{}, write_requests{}, first_copies{}, repeated_writes{},
         creation_attempts{}, creations{}, removal_requests{}, removals{}, assignments{};
+
     Counters snapshot() const noexcept {
         return {OperationCount::of(reads.load(std::memory_order_relaxed)),
-            OperationCount::of(write_requests.load(std::memory_order_relaxed)),
-            OperationCount::of(first_copies.load(std::memory_order_relaxed)),
-            OperationCount::of(repeated_writes.load(std::memory_order_relaxed)),
-            OperationCount::of(creation_attempts.load(std::memory_order_relaxed)),
-            OperationCount::of(creations.load(std::memory_order_relaxed)),
-            OperationCount::of(removal_requests.load(std::memory_order_relaxed)),
-            OperationCount::of(removals.load(std::memory_order_relaxed)),
-            OperationCount::of(assignments.load(std::memory_order_relaxed))};
+                OperationCount::of(write_requests.load(std::memory_order_relaxed)),
+                OperationCount::of(first_copies.load(std::memory_order_relaxed)),
+                OperationCount::of(repeated_writes.load(std::memory_order_relaxed)),
+                OperationCount::of(creation_attempts.load(std::memory_order_relaxed)),
+                OperationCount::of(creations.load(std::memory_order_relaxed)),
+                OperationCount::of(removal_requests.load(std::memory_order_relaxed)),
+                OperationCount::of(removals.load(std::memory_order_relaxed)),
+                OperationCount::of(assignments.load(std::memory_order_relaxed))};
     }
 };
+
 struct Block {
-    std::byte* bytes = nullptr;
+    std::byte *bytes = nullptr;
     base::ByteCount size = base::ByteCount::zero();
     base::Alignment alignment = base::Alignment::word();
     base::ByteOffset position = base::ByteOffset::zero();
-    State* owner = nullptr;
+    State *owner = nullptr;
     ObjectType type = ObjectType::none();
-    AtomicCounters* counters = nullptr;
+    AtomicCounters *counters = nullptr;
     std::uint64_t identity = 0;
     Kind kind = Kind::fixed;
     bool initializing = true;
     bool valid = false;
 };
+
 struct State {
     std::atomic<Life> life{Life::open};
     TransactionNumber number = TransactionNumber::initial();
-    std::vector<Block*> objects{nullptr};
+    std::vector<Block *> objects{nullptr};
     std::uint64_t fixed_limit = 0;
     std::uint64_t cursor = 0;
 };
-template<class T> constexpr ObjectType type_of() noexcept {
+
+template <class T> constexpr ObjectType type_of() noexcept {
     if constexpr (requires { T::store_type; }) {
         return T::store_type;
     } else {
         return ObjectType::none();
     }
 }
-}
+} // namespace detail
 
 // A deliberately simple in-memory provider. Snapshot roots are dense immutable
 // directories; payloads and transaction epochs are retained until destruction.
 // Production segment/object-table providers implement the same facade without
 // depending on this test provider's private metadata.
-template<Checking Policy, class Memory = HostMemory> class BasicStore {
+template <Checking Policy, class Memory = HostMemory> class BasicStore {
     using Self = BasicStore;
     using Block = detail::Block;
     using State = detail::State;
     static constexpr std::uint64_t page_bytes = 4096;
     static constexpr unsigned page_shift = 12;
     static constexpr std::size_t trace_capacity = 4096;
+
     struct TraceEntry {
         CallRecord record{Operation::read, ObjectType::none(), TransactionNumber::initial()};
         std::atomic<bool> ready{false};
     };
+
     struct Diagnostics {
         std::map<ObjectType, detail::AtomicCounters> counts;
         std::array<TraceEntry, trace_capacity> trace{};
         std::atomic<std::size_t> used{0};
     };
+
     struct NoDiagnostics {};
-    using DiagnosticState = std::conditional_t<Policy == Checking::checked, Diagnostics, NoDiagnostics>;
-public:
+
+    using DiagnosticState =
+        std::conditional_t<Policy == Checking::checked, Diagnostics, NoDiagnostics>;
+
+  public:
     static constexpr Checking checking = Policy;
     using byte_count = base::ByteCount;
     using byte_offset = base::ByteOffset;
     using alignment = base::Alignment;
     using transaction_number = TransactionNumber;
     using object_type = ObjectType;
-    template<class T> using ref = Reference<T, Self, true>;
-    template<class T> using fixed_ref = Reference<T, Self, false>;
-    template<class T> using stored_ref = StoredReference<T, Self, true>;
-    template<class T> using stored_fixed_ref = StoredReference<T, Self, false>;
+    template <class T> using ref = Reference<T, Self, true>;
+    template <class T> using fixed_ref = Reference<T, Self, false>;
+    template <class T> using stored_ref = StoredReference<T, Self, true>;
+    template <class T> using stored_fixed_ref = StoredReference<T, Self, false>;
 
     // A provider-owned runtime context. Generic leases do not name State,
     // Block, the dense directory, or any production segment implementation.
     class lease_context {
         friend class BasicStore;
-        Self* owner_;
-        State* state_;
-        Block* block_;
-        lease_context(Self* owner, State* state, Block* block) noexcept : owner_(owner), state_(state), block_(block) {}
-    public:
-        void validate() const { owner_->validate_lease(state_, block_); }
-        template<class Value> void validate_assignment(const Value& value) const { owner_->validate_assignment(state_, value); }
-        void assigned(const void* field) const noexcept { owner_->assigned(field); }
+        Self *owner_;
+        State *state_;
+        Block *block_;
+
+        lease_context(Self *owner, State *state, Block *block) noexcept
+            : owner_(owner), state_(state), block_(block) {}
+
+      public:
+        void validate() const {
+            owner_->validate_lease(state_, block_);
+        }
+
+        template <class Value> void validate_assignment(const Value &value) const {
+            owner_->validate_assignment(state_, value);
+        }
+
+        void assigned(const void *field) const noexcept {
+            owner_->assigned(field);
+        }
     };
 
     class published {
         friend class BasicStore;
-        Self* owner_;
-        State* state_;
-        published(Self* owner, State* state) noexcept : owner_(owner), state_(state) {}
-    public:
+        Self *owner_;
+        State *state_;
+
+        published(Self *owner, State *state) noexcept : owner_(owner), state_(state) {}
+
+      public:
         using store_type = Self;
-        Self& owner() const noexcept { return *owner_; }
-        TransactionNumber number() const noexcept { return state_->number; }
+
+        Self &owner() const noexcept {
+            return *owner_;
+        }
+
+        TransactionNumber number() const noexcept {
+            return state_->number;
+        }
     };
+
     class transaction {
         friend class BasicStore;
-        Self* owner_;
-        State* state_;
-        transaction(Self* owner, State* state) noexcept : owner_(owner), state_(state) {}
-    public:
+        Self *owner_;
+        State *state_;
+
+        transaction(Self *owner, State *state) noexcept : owner_(owner), state_(state) {}
+
+      public:
         using store_type = Self;
-        transaction(const transaction&) = delete;
-        transaction& operator=(const transaction&) = delete;
-        transaction(transaction&& source) noexcept
+        transaction(const transaction &) = delete;
+        transaction &operator=(const transaction &) = delete;
+
+        transaction(transaction &&source) noexcept
             : owner_(source.owner_), state_(std::exchange(source.state_, nullptr)) {}
-        transaction& operator=(transaction&& source) noexcept {
+
+        transaction &operator=(transaction &&source) noexcept {
             if (this != &source) {
                 owner_->abandon_if_active(state_);
                 owner_ = source.owner_;
@@ -164,8 +213,15 @@ public:
             }
             return *this;
         }
-        ~transaction() { owner_->abandon_if_active(state_); }
-        Self& owner() const noexcept { return *owner_; }
+
+        ~transaction() {
+            owner_->abandon_if_active(state_);
+        }
+
+        Self &owner() const noexcept {
+            return *owner_;
+        }
+
         TransactionNumber number() const {
             owner_->check_open(state_);
             return state_->number;
@@ -179,19 +235,25 @@ public:
         latest_.store(initial.get(), std::memory_order_relaxed);
         states_.push_back(std::move(initial));
     }
-    BasicStore(const BasicStore&) = delete;
-    BasicStore& operator=(const BasicStore&) = delete;
+
+    BasicStore(const BasicStore &) = delete;
+    BasicStore &operator=(const BasicStore &) = delete;
+
     ~BasicStore() {
-        for (const auto& block : blocks_) {
+        for (const auto &block : blocks_) {
             Memory::deallocate(block->bytes, block->size, base::Alignment::bytes(page_bytes));
         }
     }
-    published latest() const noexcept { return {const_cast<Self*>(this), latest_.load(std::memory_order_acquire)}; }
+
+    published latest() const noexcept {
+        return {const_cast<Self *>(this), latest_.load(std::memory_order_acquire)};
+    }
+
     transaction begin() {
         if (active_ != nullptr) {
             throw InvalidTransaction(TransactionFault::writer_active);
         }
-        const State* previous = latest_.load(std::memory_order_acquire);
+        const State *previous = latest_.load(std::memory_order_acquire);
         auto candidate = std::make_unique<State>();
         candidate->number = previous->number.next();
         candidate->objects = previous->objects;
@@ -201,48 +263,81 @@ public:
         active_ = states_.back().get();
         return {this, active_};
     }
-    published publish(transaction&& tx) {
-        State* state = open(tx);
+
+    published publish(transaction &&tx) {
+        State *state = open(tx);
         state->life = detail::Life::published;
         latest_.store(state, std::memory_order_release);
         active_ = nullptr;
         tx.state_ = nullptr;
         return {this, state};
     }
-    void abandon(transaction&& tx) {
-        State* state = open(tx);
+
+    void abandon(transaction &&tx) {
+        State *state = open(tx);
         abandon_if_active(state);
         tx.state_ = nullptr;
     }
-    byte_count largest_object() const noexcept { return limits_.largest_object; }
 
-    void fail_creation(CreationOrdinal ordinal) requires (Policy == Checking::checked) {
+    byte_count largest_object() const noexcept {
+        return limits_.largest_object;
+    }
+
+    void fail_creation(CreationOrdinal ordinal)
+        requires(Policy == Checking::checked)
+    {
         failure_ = base::NumberAccess::raw(ordinal);
         attempts_ = 0;
     }
-    void clear_failure() noexcept requires (Policy == Checking::checked) { failure_ = 0; }
-    void set_no_room(Availability availability) noexcept requires (Policy == Checking::checked) { availability_ = availability; }
-    void set_copy_placement(CopyPlacement placement) noexcept requires (Policy == Checking::checked) { placement_ = placement; }
-    Counters counts(ObjectType type) const noexcept requires (Policy == Checking::checked) {
+
+    void clear_failure() noexcept
+        requires(Policy == Checking::checked)
+    {
+        failure_ = 0;
+    }
+
+    void set_no_room(Availability availability) noexcept
+        requires(Policy == Checking::checked)
+    {
+        availability_ = availability;
+    }
+
+    void set_copy_placement(CopyPlacement placement) noexcept
+        requires(Policy == Checking::checked)
+    {
+        placement_ = placement;
+    }
+
+    Counters counts(ObjectType type) const noexcept
+        requires(Policy == Checking::checked)
+    {
         const auto found = diagnostics_->counts.find(type);
         return found == diagnostics_->counts.end() ? Counters{} : found->second.snapshot();
     }
-    CanonicalImage image() const requires (Policy == Checking::checked) {
+
+    CanonicalImage image() const
+        requires(Policy == Checking::checked)
+    {
         CanonicalImage result;
-        for (const auto& block : blocks_) {
+        for (const auto &block : blocks_) {
             if (block->valid && block->owner->life != detail::Life::abandoned) {
                 const auto size = static_cast<std::size_t>(base::NumberAccess::raw(block->size));
-                result.push_back({block->type, block->position, {block->bytes, block->bytes + size}});
+                result.push_back(
+                    {block->type, block->position, {block->bytes, block->bytes + size}});
             }
         }
         return result;
     }
-    CallTrace trace() const requires (Policy == Checking::checked) {
+
+    CallTrace trace() const
+        requires(Policy == Checking::checked)
+    {
         // Administration is quiescent: no simultaneous reader/writer calls.
         const auto used = diagnostics_->used.load(std::memory_order_relaxed);
-        CallTrace result{{}, used > trace_capacity ? TraceCompleteness::truncated : TraceCompleteness::complete};
+        CallTrace result{
+            {}, used > trace_capacity ? TraceCompleteness::truncated : TraceCompleteness::complete};
         for (std::size_t index = 0; index < std::min(used, trace_capacity); ++index) {
-            const auto& entry = diagnostics_->trace[index];
+            const auto &entry = diagnostics_->trace[index];
             if (entry.ready.load(std::memory_order_acquire)) {
                 result.records.push_back(entry.record);
             }
@@ -250,14 +345,15 @@ public:
         return result;
     }
 
-private:
-    template<class, class, bool> friend class Reference;
-    template<class, class, bool> friend class StoredReference;
-    template<class, class> friend class WriteLease;
-    template<class> friend class ByteWriteLease;
-    template<class, class> friend class FieldSlot;
-    template<class, class> friend class PreparedWrite;
-    template<class SS, class Value, class View> friend ReadValue<SS, Value> read_held(const View&, const Held<SS, Value>&);
+  private:
+    template <class, class, bool> friend class Reference;
+    template <class, class, bool> friend class StoredReference;
+    template <class, class> friend class WriteLease;
+    template <class> friend class ByteWriteLease;
+    template <class, class> friend class FieldSlot;
+    template <class, class> friend class PreparedWrite;
+    template <class SS, class Value, class View>
+    friend ReadValue<SS, Value> read_held(const View &, const Held<SS, Value> &);
 
     AllocationLimits limits_;
     std::unique_ptr<DiagnosticState> diagnostics_;
@@ -265,54 +361,64 @@ private:
     std::vector<std::unique_ptr<Block>> blocks_;
     detail::Directory<Block> fixed_;
     detail::Directory<Block> pages_;
-    std::atomic<State*> latest_{nullptr};
-    State* active_ = nullptr;
+    std::atomic<State *> latest_{nullptr};
+    State *active_ = nullptr;
     std::uint64_t failure_ = 0;
     std::uint64_t attempts_ = 0;
     Availability availability_ = Availability::available;
     CopyPlacement placement_ = CopyPlacement::ordinary;
 
-    static void check_open(State* state) {
+    static void check_open(State *state) {
         if (state == nullptr || state->life != detail::Life::open) {
             throw InvalidTransaction(TransactionFault::not_open);
         }
     }
-    State* open(const transaction& tx) const {
+
+    State *open(const transaction &tx) const {
         if (tx.owner_ != this) {
             throw InvalidTransaction(TransactionFault::wrong_store);
         }
         check_open(tx.state_);
         return tx.state_;
     }
-    State* view_state(const transaction& tx) const { return open(tx); }
-    State* view_state(const published& view) const {
+
+    State *view_state(const transaction &tx) const {
+        return open(tx);
+    }
+
+    State *view_state(const published &view) const {
         if (view.owner_ != this) {
             throw InvalidTransaction(TransactionFault::wrong_store);
         }
         return view.state_;
     }
-    void abandon_if_active(State* state) noexcept {
+
+    void abandon_if_active(State *state) noexcept {
         if (state != nullptr && state->life == detail::Life::open) {
             state->life = detail::Life::abandoned;
             active_ = nullptr;
         }
     }
-    void record(Operation operation, const Block* block, const State* state) noexcept {
+
+    void record(Operation operation, const Block *block, const State *state) noexcept {
         if constexpr (Policy == Checking::checked) {
             const auto index = diagnostics_->used.fetch_add(1, std::memory_order_relaxed);
             if (index < trace_capacity) {
-                auto& entry = diagnostics_->trace[index];
-                entry.record = {operation, block == nullptr ? ObjectType::none() : block->type, state->number};
+                auto &entry = diagnostics_->trace[index];
+                entry.record = {operation, block == nullptr ? ObjectType::none() : block->type,
+                                state->number};
                 entry.ready.store(true, std::memory_order_release);
             }
         }
     }
-    static void increment(std::atomic<std::uint64_t>* counter) noexcept {
+
+    static void increment(std::atomic<std::uint64_t> *counter) noexcept {
         if constexpr (Policy == Checking::checked) {
             counter->fetch_add(1, std::memory_order_relaxed);
         }
     }
-    template<class T, bool Copied> void check_reference(Reference<T, Self, Copied> ref) const {
+
+    template <class T, bool Copied> void check_reference(Reference<T, Self, Copied> ref) const {
         if constexpr (Policy == Checking::checked) {
             if (!ref.is_null() && ref.owner_ != this) {
                 throw InvalidReference(ReferenceFault::wrong_transaction);
@@ -322,7 +428,8 @@ private:
             }
         }
     }
-    template<class T> static void check_type(const Block& block) {
+
+    template <class T> static void check_type(const Block &block) {
         if constexpr (Policy == Checking::checked) {
             if (block.type != detail::type_of<T>()) {
                 throw InvalidReference(ReferenceFault::other_type);
@@ -335,7 +442,9 @@ private:
             }
         }
     }
-    template<class T, bool Copied> Block* resolve(Reference<T, Self, Copied> ref, State* state) const {
+
+    template <class T, bool Copied>
+    Block *resolve(Reference<T, Self, Copied> ref, State *state) const {
         check_reference(ref);
         if (ref.is_null()) {
             if constexpr (Copied) {
@@ -344,7 +453,7 @@ private:
                 return nullptr;
             }
         }
-        Block* block = nullptr;
+        Block *block = nullptr;
         if constexpr (Copied) {
             if (ref.identity_ < state->objects.size()) {
                 block = state->objects[static_cast<std::size_t>(ref.identity_)];
@@ -359,12 +468,14 @@ private:
         }
         return block;
     }
-    template<class T, bool Copied, class View> decltype(auto) read(Reference<T, Self, Copied> ref, const View& view) {
-        State* state = view_state(view);
-        Block* block = resolve(ref, state);
+
+    template <class T, bool Copied, class View>
+    decltype(auto) read(Reference<T, Self, Copied> ref, const View &view) {
+        State *state = view_state(view);
+        Block *block = resolve(ref, state);
         if constexpr (!Copied) {
             if (block == nullptr) {
-                return static_cast<const T*>(nullptr);
+                return static_cast<const T *>(nullptr);
             }
         }
         check_type<T>(*block);
@@ -373,28 +484,31 @@ private:
         }
         record(Operation::read, block, state);
         if constexpr (Copied) {
-            return static_cast<const T&>(*reinterpret_cast<const T*>(block->bytes));
+            return static_cast<const T &>(*reinterpret_cast<const T *>(block->bytes));
         } else {
-            return reinterpret_cast<const T*>(block->bytes);
+            return reinterpret_cast<const T *>(block->bytes);
         }
     }
 
-    template<class T, bool Copied> WriteLease<T, Self> write(Reference<T, Self, Copied> ref, transaction& tx) {
-        State* state = open(tx);
+    template <class T, bool Copied>
+    WriteLease<T, Self> write(Reference<T, Self, Copied> ref, transaction &tx) {
+        State *state = open(tx);
         if (ref.is_null()) {
             throw InvalidReference(ReferenceFault::null_reference);
         }
-        Block* block = resolve(ref, state);
+        Block *block = resolve(ref, state);
         check_type<T>(*block);
         if constexpr (Policy == Checking::checked) {
             increment(&block->counters->write_requests);
         }
         if constexpr (Copied) {
             if (block->owner != state) {
-                Block* candidate = allocate_block(state, block->size, block->alignment, block->type, detail::Kind::copied);
+                Block *candidate = allocate_block(state, block->size, block->alignment, block->type,
+                                                  detail::Kind::copied);
                 candidate->identity = block->identity;
                 try {
-                    ObjectLayout<T, Self>::clone(LayoutAccess::memory<T>(candidate->bytes), *reinterpret_cast<const T*>(block->bytes));
+                    ObjectLayout<T, Self>::clone(LayoutAccess::memory<T>(candidate->bytes),
+                                                 *reinterpret_cast<const T *>(block->bytes));
                 } catch (...) {
                     record(Operation::refused, candidate, state);
                     throw;
@@ -422,25 +536,27 @@ private:
             }
         }
         record(Operation::write, block, state);
-        return LeaseAccess::object<T, Self>({this, state, block}, reinterpret_cast<T*>(block->bytes));
+        return LeaseAccess::object<T, Self>({this, state, block},
+                                            reinterpret_cast<T *>(block->bytes));
     }
 
-    template<class T, bool Copied, class Initialise> Created<Reference<T, Self, Copied>, T, Self>
-    create(transaction& tx, Initialise&& initialise) {
+    template <class T, bool Copied, class Initialise>
+    Created<Reference<T, Self, Copied>, T, Self> create(transaction &tx, Initialise &&initialise) {
         static_assert(base::StoreObject<T>);
         if constexpr (Copied) {
             static_assert(requires { T::store_type; }, "Copied objects require a store_type tag");
         }
-        State* state = open(tx);
+        State *state = open(tx);
         if constexpr (Copied) {
             try {
                 state->objects.reserve(state->objects.size() + 1);
-            } catch (const std::bad_alloc&) {
+            } catch (const std::bad_alloc &) {
                 throw AllocationRefused(AllocationFault::no_room);
             }
         }
-        Block* block = allocate_block(state, byte_count::of<T>(), alignment::of<T>(), detail::type_of<T>(),
-                                     Copied ? detail::Kind::copied : detail::Kind::fixed);
+        Block *block =
+            allocate_block(state, byte_count::of<T>(), alignment::of<T>(), detail::type_of<T>(),
+                           Copied ? detail::Kind::copied : detail::Kind::fixed);
         if constexpr (Copied) {
             // Reserve a private ID before callbacks, allowing nested creation.
             block->identity = static_cast<std::uint64_t>(state->objects.size());
@@ -448,7 +564,7 @@ private:
         }
         try {
             ObjectLayout<T, Self>::construct(LayoutAccess::memory<T>(block->bytes));
-            std::invoke(initialise, *reinterpret_cast<T*>(block->bytes));
+            std::invoke(initialise, *reinterpret_cast<T *>(block->bytes));
         } catch (...) {
             block->initializing = false;
             record(Operation::refused, block, state);
@@ -463,12 +579,16 @@ private:
             state->objects[static_cast<std::size_t>(block->identity)] = block;
         }
         record(Operation::create, block, state);
-        return {{this, block->identity, state}, LeaseAccess::object<T, Self>({this, state, block}, reinterpret_cast<T*>(block->bytes))};
+        return {{this, block->identity, state},
+                LeaseAccess::object<T, Self>({this, state, block},
+                                             reinterpret_cast<T *>(block->bytes))};
     }
-    template<class T> Created<fixed_ref<T>, T, Self> copy_fixed(transaction& tx, const T& source) {
+
+    template <class T> Created<fixed_ref<T>, T, Self> copy_fixed(transaction &tx, const T &source) {
         static_assert(base::StoreObject<T>);
-        State* state = open(tx);
-        Block* block = allocate_block(state, byte_count::of<T>(), alignment::of<T>(), detail::type_of<T>(), detail::Kind::fixed);
+        State *state = open(tx);
+        Block *block = allocate_block(state, byte_count::of<T>(), alignment::of<T>(),
+                                      detail::type_of<T>(), detail::Kind::fixed);
         try {
             ObjectLayout<T, Self>::clone(LayoutAccess::memory<T>(block->bytes), source);
         } catch (...) {
@@ -482,15 +602,19 @@ private:
             increment(&block->counters->creations);
         }
         record(Operation::copy, block, state);
-        return {{this, block->identity, state}, LeaseAccess::object<T, Self>({this, state, block}, reinterpret_cast<T*>(block->bytes))};
+        return {{this, block->identity, state},
+                LeaseAccess::object<T, Self>({this, state, block},
+                                             reinterpret_cast<T *>(block->bytes))};
     }
-    template<class T> Removal remove(ref<T> ref, transaction& tx) {
-        State* state = open(tx);
+
+    template <class T> Removal remove(ref<T> ref, transaction &tx) {
+        State *state = open(tx);
         check_reference(ref);
         if (ref.is_null()) {
             throw InvalidReference(ReferenceFault::null_reference);
         }
-        if (ref.identity_ >= state->objects.size() || state->objects[static_cast<std::size_t>(ref.identity_)] == nullptr) {
+        if (ref.identity_ >= state->objects.size() ||
+            state->objects[static_cast<std::size_t>(ref.identity_)] == nullptr) {
             if constexpr (Policy == Checking::checked) {
                 const auto found = diagnostics_->counts.find(detail::type_of<T>());
                 if (found != diagnostics_->counts.end()) {
@@ -500,7 +624,7 @@ private:
             record(Operation::absent, nullptr, state);
             return Removal::absent;
         }
-        Block* block = state->objects[static_cast<std::size_t>(ref.identity_)];
+        Block *block = state->objects[static_cast<std::size_t>(ref.identity_)];
         check_type<T>(*block);
         if constexpr (Policy == Checking::checked) {
             increment(&block->counters->removal_requests);
@@ -511,9 +635,11 @@ private:
         return Removal::removed;
     }
 
-    Block* allocate_block(State* state, byte_count size, alignment requested, ObjectType type, detail::Kind kind) {
+    Block *allocate_block(State *state, byte_count size, alignment requested, ObjectType type,
+                          detail::Kind kind) {
         const auto count = base::NumberAccess::raw(size);
-        const auto align = std::max<std::uint64_t>(base::NumberAccess::raw(requested), base::NumberAccess::raw(alignment::word()));
+        const auto align = std::max<std::uint64_t>(base::NumberAccess::raw(requested),
+                                                   base::NumberAccess::raw(alignment::word()));
         if (count == 0) {
             throw AllocationRefused(AllocationFault::zero_size);
         }
@@ -523,29 +649,33 @@ private:
         if (align > page_bytes) {
             throw AllocationRefused(AllocationFault::alignment_too_large);
         }
-        detail::AtomicCounters* counters = nullptr;
+        detail::AtomicCounters *counters = nullptr;
         if constexpr (Policy == Checking::checked) {
             try {
                 counters = &diagnostics_->counts[type];
-            } catch (const std::bad_alloc&) {
+            } catch (const std::bad_alloc &) {
                 throw AllocationRefused(AllocationFault::no_room);
             }
             increment(&counters->creation_attempts);
             ++attempts_;
-            if ((failure_ != 0 && attempts_ == failure_) || availability_ == Availability::no_room) {
+            if ((failure_ != 0 && attempts_ == failure_) ||
+                availability_ == Availability::no_room) {
                 record(Operation::refused, nullptr, state);
                 throw AllocationRefused(AllocationFault::no_room);
             }
         }
         const auto capacity = base::NumberAccess::raw(limits_.capacity);
-        if (state->cursor > capacity || align - 1 > std::numeric_limits<std::uint64_t>::max() - state->cursor) {
+        if (state->cursor > capacity ||
+            align - 1 > std::numeric_limits<std::uint64_t>::max() - state->cursor) {
             throw AllocationRefused(AllocationFault::no_room);
         }
         const auto position = (state->cursor + align - 1) & ~(align - 1);
-        if (position > capacity || count > capacity - position || count > std::numeric_limits<std::size_t>::max()) {
+        if (position > capacity || count > capacity - position ||
+            count > std::numeric_limits<std::size_t>::max()) {
             throw AllocationRefused(AllocationFault::no_room);
         }
-        if (kind == detail::Kind::fixed && state->fixed_limit == std::numeric_limits<std::uint64_t>::max()) {
+        if (kind == detail::Kind::fixed &&
+            state->fixed_limit == std::numeric_limits<std::uint64_t>::max()) {
             throw base::InvalidArgument(base::ArgumentFault::result_does_not_fit);
         }
         std::unique_ptr<Block> candidate;
@@ -560,7 +690,8 @@ private:
             candidate->kind = kind;
             candidate->counters = counters;
             candidate->bytes = Memory::allocate(size, alignment::bytes(page_bytes));
-            const auto first_page = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(candidate->bytes) >> page_shift);
+            const auto first_page = static_cast<std::uint64_t>(
+                reinterpret_cast<std::uintptr_t>(candidate->bytes) >> page_shift);
             const auto page_count = (count - 1) / page_bytes + 1;
             for (std::uint64_t page = 0; page < page_count; ++page) {
                 pages_.prepare(first_page + page);
@@ -571,7 +702,7 @@ private:
             }
             // Everything below is nonthrowing. Failed allocation never advances
             // logical placement, IDs or installs a partially allocated block.
-            Block* block = candidate.get();
+            Block *block = candidate.get();
             for (std::uint64_t page = 0; page < page_count; ++page) {
                 pages_.install(first_page + page, block);
             }
@@ -583,7 +714,7 @@ private:
                 state->fixed_limit = block->identity;
             }
             return block;
-        } catch (const std::bad_alloc&) {
+        } catch (const std::bad_alloc &) {
             if (candidate != nullptr && candidate->bytes != nullptr) {
                 Memory::deallocate(candidate->bytes, size, alignment::bytes(page_bytes));
             }
@@ -592,14 +723,19 @@ private:
         }
     }
 
-    template<class View> void validate_holder(const View& view, const void* field, byte_count extent, bool writing) const {
-        State* state = view_state(view);
+    template <class View>
+    void validate_holder(const View &view, const void *field, byte_count extent,
+                         bool writing) const {
+        State *state = view_state(view);
         if constexpr (Policy == Checking::checked) {
-            Block* block = holder(field);
+            Block *block = holder(field);
             const auto address = reinterpret_cast<std::uintptr_t>(field);
-            const auto start = block == nullptr ? 0 : reinterpret_cast<std::uintptr_t>(block->bytes);
-            if (block == nullptr || address < start || address - start > base::NumberAccess::raw(block->size) ||
-                base::NumberAccess::raw(extent) > base::NumberAccess::raw(block->size) - (address - start)) {
+            const auto start =
+                block == nullptr ? 0 : reinterpret_cast<std::uintptr_t>(block->bytes);
+            if (block == nullptr || address < start ||
+                address - start > base::NumberAccess::raw(block->size) ||
+                base::NumberAccess::raw(extent) >
+                    base::NumberAccess::raw(block->size) - (address - start)) {
                 throw InvalidReference(ReferenceFault::holder_not_own);
             }
             if (writing) {
@@ -614,37 +750,51 @@ private:
             }
         }
     }
-    Block* holder(const void* field) const noexcept {
-        return pages_.find(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(field) >> page_shift));
+
+    Block *holder(const void *field) const noexcept {
+        return pages_.find(
+            static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(field) >> page_shift));
     }
-    static bool visible(const State* state, const Block* block) noexcept {
+
+    static bool visible(const State *state, const Block *block) noexcept {
         if (!block->valid) {
             return false;
         }
         if (block->kind == detail::Kind::fixed) {
-            return block->identity <= state->fixed_limit && block->owner->life != detail::Life::abandoned;
+            return block->identity <= state->fixed_limit &&
+                   block->owner->life != detail::Life::abandoned;
         }
-        return block->identity < state->objects.size() && state->objects[static_cast<std::size_t>(block->identity)] == block;
+        return block->identity < state->objects.size() &&
+               state->objects[static_cast<std::size_t>(block->identity)] == block;
     }
-    void validate_lease(State* state, Block* block) const {
+
+    void validate_lease(State *state, Block *block) const {
         if constexpr (Policy == Checking::checked) {
             if (state == nullptr || state->life != detail::Life::open) {
                 throw InvalidReference(ReferenceFault::used_after_transaction);
             }
-            if (active_ != state || block->owner != state || (!block->initializing && !visible(state, block))) {
+            if (active_ != state || block->owner != state ||
+                (!block->initializing && !visible(state, block))) {
                 throw InvalidReference(ReferenceFault::holder_not_own);
             }
         }
     }
-    template<class T, bool Copied> void validate_target(const transaction& tx, Reference<T, Self, Copied> ref) const {
-        State* state = open(tx);
+
+    template <class T, bool Copied>
+    void validate_target(const transaction &tx, Reference<T, Self, Copied> ref) const {
+        State *state = open(tx);
         validate_assignment(state, ref);
     }
-    template<class Value> void validate_assignment(State*, const Value&) const { static_assert(base::PlainValue<Value>); }
-    template<class T, bool Copied> void validate_assignment(State* state, Reference<T, Self, Copied> ref) const {
+
+    template <class Value> void validate_assignment(State *, const Value &) const {
+        static_assert(base::PlainValue<Value>);
+    }
+
+    template <class T, bool Copied>
+    void validate_assignment(State *state, Reference<T, Self, Copied> ref) const {
         check_reference(ref);
         if (!ref.is_null()) {
-            const Block* block = resolve(ref, state);
+            const Block *block = resolve(ref, state);
             // A byte reference is an allocation handle, including variable
             // extents and erased typed references. Validate identity/domain;
             // typed access still performs its own exact type/extent checks.
@@ -653,28 +803,35 @@ private:
             }
         }
     }
-    void assigned(const void* field) noexcept {
+
+    void assigned(const void *field) noexcept {
         if constexpr (Policy == Checking::checked) {
-            Block* block = holder(field);
+            Block *block = holder(field);
             increment(&block->counters->assignments);
             record(Operation::assign, block, block->owner);
         }
     }
-    AllocatedBytes<Self> allocate(transaction& tx, byte_count size, alignment align) {
-        State* state = open(tx);
-        Block* block = allocate_block(state, size, align, ObjectType::none(), detail::Kind::fixed);
+
+    AllocatedBytes<Self> allocate(transaction &tx, byte_count size, alignment align) {
+        State *state = open(tx);
+        Block *block = allocate_block(state, size, align, ObjectType::none(), detail::Kind::fixed);
         block->initializing = false;
         block->valid = true;
         if constexpr (Policy == Checking::checked) {
             increment(&block->counters->creations);
         }
         record(Operation::create, block, state);
-        return {{this, block->identity, state}, LeaseAccess::bytes<Self>({this, state, block},
-            {block->bytes, static_cast<std::size_t>(base::NumberAccess::raw(size))}), size};
+        return {{this, block->identity, state},
+                LeaseAccess::bytes<Self>(
+                    {this, state, block},
+                    {block->bytes, static_cast<std::size_t>(base::NumberAccess::raw(size))}),
+                size};
     }
-    template<class View> std::span<const std::byte> read_bytes(fixed_ref<std::byte> ref, const View& view) {
-        State* state = view_state(view);
-        Block* block = resolve(ref, state);
+
+    template <class View>
+    std::span<const std::byte> read_bytes(fixed_ref<std::byte> ref, const View &view) {
+        State *state = view_state(view);
+        Block *block = resolve(ref, state);
         if (block == nullptr) {
             return {};
         }
@@ -684,18 +841,21 @@ private:
         record(Operation::read, block, state);
         return {block->bytes, static_cast<std::size_t>(base::NumberAccess::raw(block->size))};
     }
-    ByteWriteLease<Self> write_bytes(fixed_ref<std::byte> ref, transaction& tx) {
-        State* state = open(tx);
+
+    ByteWriteLease<Self> write_bytes(fixed_ref<std::byte> ref, transaction &tx) {
+        State *state = open(tx);
         if (ref.is_null()) {
             throw InvalidReference(ReferenceFault::null_reference);
         }
-        Block* block = resolve(ref, state);
+        Block *block = resolve(ref, state);
         validate_lease(state, block);
         if constexpr (Policy == Checking::checked) {
             increment(&block->counters->write_requests);
         }
         record(Operation::write, block, state);
-        return LeaseAccess::bytes<Self>({this, state, block}, {block->bytes, static_cast<std::size_t>(base::NumberAccess::raw(block->size))});
+        return LeaseAccess::bytes<Self>(
+            {this, state, block},
+            {block->bytes, static_cast<std::size_t>(base::NumberAccess::raw(block->size))});
     }
 };
 
