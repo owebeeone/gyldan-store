@@ -125,7 +125,8 @@ public:
         context_.validate();
         std::invoke(callback, *object_);
     }
-    template<class Field> FieldSlot<S, Field> slot(Field T::* member) const {
+    template<class Field, class Owner = T> FieldSlot<S, Field> slot(Field Owner::* member) const
+        requires (std::is_class_v<Owner> && std::same_as<Owner, T>) {
         context_.validate();
         return {context_, std::addressof(object_->*member)};
     }

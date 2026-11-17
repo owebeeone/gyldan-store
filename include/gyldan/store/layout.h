@@ -43,7 +43,7 @@ template<class T, class S> struct ObjectLayout {
     static void clone(ObjectMemory<T> memory, const T& source) {
         static_assert(base::StoreObject<T> && std::is_trivially_copyable_v<T>,
                       "Nontrivial stored fields need an explicit ObjectLayout (MemberLayout is available)");
-        std::memcpy(LayoutAccess::address(memory), std::addressof(source), sizeof(T));
+        std::memcpy(static_cast<void*>(LayoutAccess::address(memory)), std::addressof(source), sizeof(T));
     }
 };
 
