@@ -503,16 +503,13 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
         }
         if constexpr (Copied) {
             if (block->owner != state) {
-                Block *candidate = allocate_block(state, block->size, block->alignment, block->type,
-                                                  detail::Kind::copied);
+                Block *candidate = allocate_block(
+                    state, block->size, block->alignment, block->type, detail::Kind::copied,
+                    [&](std::byte *bytes) {
+                        ObjectLayout<T, Self>::clone(LayoutAccess::memory<T>(bytes),
+                                                     *reinterpret_cast<const T *>(block->bytes));
+                    });
                 candidate->identity = block->identity;
-                try {
-                    ObjectLayout<T, Self>::clone(LayoutAccess::memory<T>(candidate->bytes),
-                                                 *reinterpret_cast<const T *>(block->bytes));
-                } catch (...) {
-                    record(Operation::refused, candidate, state);
-                    throw;
-                }
                 candidate->initializing = false;
                 candidate->valid = true;
                 state->objects[static_cast<std::size_t>(ref.identity_)] = candidate;
@@ -554,16 +551,17 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
                 throw AllocationRefused(AllocationFault::no_room);
             }
         }
-        Block *block =
-            allocate_block(state, byte_count::of<T>(), alignment::of<T>(), detail::type_of<T>(),
-                           Copied ? detail::Kind::copied : detail::Kind::fixed);
+        Block *block = allocate_block(
+            state, byte_count::of<T>(), alignment::of<T>(), detail::type_of<T>(),
+            Copied ? detail::Kind::copied : detail::Kind::fixed, [](std::byte *bytes) {
+                ObjectLayout<T, Self>::construct(LayoutAccess::memory<T>(bytes));
+            });
         if constexpr (Copied) {
             // Reserve a private ID before callbacks, allowing nested creation.
             block->identity = static_cast<std::uint64_t>(state->objects.size());
             state->objects.push_back(nullptr);
         }
         try {
-            ObjectLayout<T, Self>::construct(LayoutAccess::memory<T>(block->bytes));
             std::invoke(initialise, *reinterpret_cast<T *>(block->bytes));
         } catch (...) {
             block->initializing = false;
@@ -587,15 +585,11 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
     template <class T> Created<fixed_ref<T>, T, Self> copy_fixed(transaction &tx, const T &source) {
         static_assert(base::StoreObject<T>);
         State *state = open(tx);
-        Block *block = allocate_block(state, byte_count::of<T>(), alignment::of<T>(),
-                                      detail::type_of<T>(), detail::Kind::fixed);
-        try {
-            ObjectLayout<T, Self>::clone(LayoutAccess::memory<T>(block->bytes), source);
-        } catch (...) {
-            block->initializing = false;
-            record(Operation::refused, block, state);
-            throw;
-        }
+        Block *block =
+            allocate_block(state, byte_count::of<T>(), alignment::of<T>(), detail::type_of<T>(),
+                           detail::Kind::fixed, [&](std::byte *bytes) {
+                               ObjectLayout<T, Self>::clone(LayoutAccess::memory<T>(bytes), source);
+                           });
         block->initializing = false;
         block->valid = true;
         if constexpr (Policy == Checking::checked) {
@@ -635,8 +629,9 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
         return Removal::removed;
     }
 
+    template <class Prepare>
     Block *allocate_block(State *state, byte_count size, alignment requested, ObjectType type,
-                          detail::Kind kind) {
+                          detail::Kind kind, Prepare prepare) {
         const auto count = base::NumberAccess::raw(size);
         const auto align = std::max<std::uint64_t>(base::NumberAccess::raw(requested),
                                                    base::NumberAccess::raw(alignment::word()));
@@ -689,7 +684,14 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
             candidate->type = type;
             candidate->kind = kind;
             candidate->counters = counters;
-            candidate->bytes = Memory::allocate(size, alignment::bytes(page_bytes));
+            const auto release_memory = [size](std::byte *bytes) noexcept {
+                Memory::deallocate(bytes, size, alignment::bytes(page_bytes));
+            };
+            std::unique_ptr<std::byte, decltype(release_memory)> memory(
+                Memory::allocate(size, alignment::bytes(page_bytes)), release_memory);
+            candidate->bytes = memory.get();
+            std::memset(candidate->bytes, 0, static_cast<std::size_t>(count));
+            prepare(candidate->bytes);
             const auto first_page = static_cast<std::uint64_t>(
                 reinterpret_cast<std::uintptr_t>(candidate->bytes) >> page_shift);
             const auto page_count = (count - 1) / page_bytes + 1;
@@ -706,8 +708,8 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
             for (std::uint64_t page = 0; page < page_count; ++page) {
                 pages_.install(first_page + page, block);
             }
-            std::memset(block->bytes, 0, static_cast<std::size_t>(count));
             blocks_.push_back(std::move(candidate));
+            memory.release();
             state->cursor = position + count;
             if (kind == detail::Kind::fixed) {
                 fixed_.install(block->identity, block);
@@ -715,11 +717,11 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
             }
             return block;
         } catch (const std::bad_alloc &) {
-            if (candidate != nullptr && candidate->bytes != nullptr) {
-                Memory::deallocate(candidate->bytes, size, alignment::bytes(page_bytes));
-            }
-            record(Operation::refused, nullptr, state);
+            record(Operation::refused, candidate.get(), state);
             throw AllocationRefused(AllocationFault::no_room);
+        } catch (...) {
+            record(Operation::refused, candidate.get(), state);
+            throw;
         }
     }
 
@@ -814,7 +816,8 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
 
     AllocatedBytes<Self> allocate(transaction &tx, byte_count size, alignment align) {
         State *state = open(tx);
-        Block *block = allocate_block(state, size, align, ObjectType::none(), detail::Kind::fixed);
+        Block *block = allocate_block(state, size, align, ObjectType::none(), detail::Kind::fixed,
+                                      [](std::byte *) {});
         block->initializing = false;
         block->valid = true;
         if constexpr (Policy == Checking::checked) {

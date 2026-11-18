@@ -1,8 +1,11 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <gyldan/testing/reason.h>
 #include <gyldan/testing/worlds.h>
 #include <gyldan/store/testing/allocation_conformance.h>
@@ -109,20 +112,23 @@ TYPED_TEST(Fields, ReferencesArraysPreparedWritesAndClone) {
     static_assert(std::same_as<gs::Held<S, Ref>, typename S::template stored_ref<N>>);
     S store;
     auto tx = store.begin();
-    auto target = Ref::create(tx, [](N &object) { object.value = std::uint64_t{99}; });
-    auto holder = Ref::create(tx, [&](N &object) { object.next.store(tx, target.ref); });
-    holder.object.slot(&N::children).element(gs::ElementIndex::of(2)).store(target.ref);
+    Ref target;
+    auto holder = Ref::create(tx, [&](N &object) {
+        target = Ref::create(tx, [](N &child) { child.value = std::uint64_t{99}; }).ref;
+        object.next.store(tx, target);
+    });
+    holder.object.slot(&N::children).element(gs::ElementIndex::of(2)).store(target);
     auto prepared = holder.object.slot(&N::next).prepare(Ref::null());
     std::move(prepared).install();
     EXPECT_TRUE(holder.ref.read(tx).next.load(tx).is_null());
-    holder.object.slot(&N::next).store(target.ref);
+    holder.object.slot(&N::next).store(target);
     auto original = store.publish(std::move(tx));
     EXPECT_EQ(holder.ref.read(original).next.read(original).value.value(), 99U);
     auto writer = store.begin();
     holder.ref.write(writer).slot(&N::next).store(Ref::null());
     EXPECT_TRUE(holder.ref.read(writer).next.load(writer).is_null());
     EXPECT_EQ(holder.ref.read(writer).children[2].read(writer).value.value(), 99U);
-    EXPECT_EQ(holder.ref.read(original).next.load(original), target.ref);
+    EXPECT_EQ(holder.ref.read(original).next.load(original), target);
     using Fixed = typename S::template fixed_ref<N>;
     auto copied = Fixed::copy(writer, holder.ref.read(original));
     EXPECT_EQ(std::memcmp(copied.ref.read(writer), &holder.ref.read(original), sizeof(N)), 0);
@@ -148,6 +154,117 @@ using Checked = gs::TestStore;
 using CheckedRef = Checked::ref<Item>;
 using CheckedBytes = Checked::fixed_ref<std::byte>;
 using gt::reason_of;
+
+struct FallibleLayoutItem {
+    static constexpr gs::ObjectType store_type = gs::ObjectType::named("fallible");
+    gb::Fixed<gb::WireU64> value{};
+};
+
+namespace gyldan::store {
+template <class S> struct ObjectLayout<::FallibleLayoutItem, S> {
+    static inline bool fail_construct = false;
+    static inline bool fail_clone = false;
+
+    static void construct(ObjectMemory<::FallibleLayoutItem> memory) {
+        if (std::exchange(fail_construct, false)) {
+            throw std::bad_alloc();
+        }
+        std::construct_at(LayoutAccess::address(memory));
+    }
+
+    static void clone(ObjectMemory<::FallibleLayoutItem> memory,
+                      const ::FallibleLayoutItem &source) {
+        if (std::exchange(fail_clone, false)) {
+            throw std::bad_alloc();
+        }
+        std::construct_at(LayoutAccess::address(memory), source);
+    }
+};
+} // namespace gyldan::store
+
+template <class World> class LayoutRefusal : public ::testing::Test {};
+
+GYLDAN_WORLD_TESTS(LayoutRefusal, Worlds);
+
+TYPED_TEST(LayoutRefusal, RetriedCreationKeepsPlacementAndStoredIdentities) {
+    using S = typename TypeParam::store;
+    using Item = FallibleLayoutItem;
+    using Copied = typename S::template ref<Item>;
+    using Fixed = typename S::template fixed_ref<Item>;
+
+    struct Links {
+        typename S::template stored_ref<Item> copied;
+        typename S::template stored_fixed_ref<Item> fixed;
+    };
+
+    using Holder = typename S::template fixed_ref<Links>;
+    const auto limits = gs::AllocationLimits::bounded(
+        gb::ByteCount::of<Links>(), gb::ByteCount::bytes(2 * sizeof(Item) + sizeof(Links)));
+
+    S control(limits);
+    auto baseline = control.begin();
+    const auto expected_fixed = Fixed::create(baseline).ref;
+    const auto expected_copied = Copied::create(baseline, [](Item &) {}).ref;
+    const auto expected = Holder::create(baseline, [&](Links &links) {
+                              links.fixed.store(baseline, expected_fixed);
+                              links.copied.store(baseline, expected_copied);
+                          }).ref;
+
+    S store(limits);
+    auto tx = store.begin();
+    gs::ObjectLayout<Item, S>::fail_construct = true;
+    EXPECT_EQ(reason_of(&gs::AllocationRefused::fault, [&] { Fixed::create(tx); }),
+              gs::AllocationFault::no_room);
+    const auto fixed = Fixed::create(tx).ref;
+    gs::ObjectLayout<Item, S>::fail_construct = true;
+    EXPECT_EQ(reason_of(&gs::AllocationRefused::fault, [&] { Copied::create(tx, [](Item &) {}); }),
+              gs::AllocationFault::no_room);
+    const auto copied = Copied::create(tx, [](Item &) {}).ref;
+    const auto actual = Holder::create(tx, [&](Links &links) {
+                            links.fixed.store(tx, fixed);
+                            links.copied.store(tx, copied);
+                        }).ref;
+
+    EXPECT_EQ(std::memcmp(actual.read(tx), expected.read(baseline), sizeof(Links)), 0);
+}
+
+TYPED_TEST(LayoutRefusal, FixedCopyLeavesSourceAndRoomForRetry) {
+    using S = typename TypeParam::store;
+    using Item = FallibleLayoutItem;
+    using Fixed = typename S::template fixed_ref<Item>;
+
+    const auto size = gb::ByteCount::of<Item>();
+    S store(gs::AllocationLimits::bounded(size, size));
+    auto tx = store.begin();
+    Item source{gb::Fixed<gb::WireU64>{std::uint64_t{42}}};
+    gs::ObjectLayout<Item, S>::fail_clone = true;
+    EXPECT_EQ(reason_of(&gs::AllocationRefused::fault, [&] { Fixed::copy(tx, source); }),
+              gs::AllocationFault::no_room);
+    EXPECT_EQ(source.value.value(), 42U);
+    const auto copied = Fixed::copy(tx, source);
+    EXPECT_EQ(copied.ref.read(tx)->value.value(), 42U);
+}
+
+TYPED_TEST(LayoutRefusal, FirstWriteKeepsSourceVersionAndRoomForRetry) {
+    using S = typename TypeParam::store;
+    using Item = FallibleLayoutItem;
+    using Ref = typename S::template ref<Item>;
+
+    const auto size = gb::ByteCount::of<Item>();
+    const auto limits = gs::AllocationLimits::bounded(size, gb::ByteCount::bytes(2 * sizeof(Item)));
+    S store(limits);
+    auto tx = store.begin();
+    const auto ref = Ref::create(tx, [](Item &object) { object.value = std::uint64_t{42}; }).ref;
+    const auto published = store.publish(std::move(tx));
+    auto writer = store.begin();
+    gs::ObjectLayout<Item, S>::fail_clone = true;
+    EXPECT_EQ(reason_of(&gs::AllocationRefused::fault, [&] { ref.write(writer); }),
+              gs::AllocationFault::no_room);
+    EXPECT_EQ(&ref.read(writer), &ref.read(published));
+    ref.write(writer).with_object([](Item &object) { object.value = std::uint64_t{53}; });
+    EXPECT_EQ(ref.read(writer).value.value(), 53U);
+    EXPECT_EQ(ref.read(published).value.value(), 42U);
+}
 
 TEST(ObjectTypes, AcceptedNamesAndAllRefusals) {
     constexpr auto tag = gs::ObjectType::named("leaf");
