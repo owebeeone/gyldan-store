@@ -95,6 +95,27 @@ struct State {
     std::vector<Block *> objects{nullptr};
     std::uint64_t fixed_limit = 0;
     std::uint64_t cursor = 0;
+    bool preparing_allocation = false;
+};
+
+class AllocationPreparation {
+  public:
+    explicit AllocationPreparation(State &state) : state_(state) {
+        if (state_.preparing_allocation) {
+            throw InvalidTransaction(TransactionFault::allocation_in_progress);
+        }
+        state_.preparing_allocation = true;
+    }
+
+    AllocationPreparation(const AllocationPreparation &) = delete;
+    AllocationPreparation &operator=(const AllocationPreparation &) = delete;
+
+    ~AllocationPreparation() {
+        state_.preparing_allocation = false;
+    }
+
+  private:
+    State &state_;
 };
 
 template <class T> constexpr ObjectType type_of() noexcept {
@@ -544,16 +565,12 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
             static_assert(requires { T::store_type; }, "Copied objects require a store_type tag");
         }
         State *state = open(tx);
-        if constexpr (Copied) {
-            try {
-                state->objects.reserve(state->objects.size() + 1);
-            } catch (const std::bad_alloc &) {
-                throw AllocationRefused(AllocationFault::no_room);
-            }
-        }
         Block *block = allocate_block(
             state, byte_count::of<T>(), alignment::of<T>(), detail::type_of<T>(),
-            Copied ? detail::Kind::copied : detail::Kind::fixed, [](std::byte *bytes) {
+            Copied ? detail::Kind::copied : detail::Kind::fixed, [&](std::byte *bytes) {
+                if constexpr (Copied) {
+                    state->objects.reserve(state->objects.size() + 1);
+                }
                 ObjectLayout<T, Self>::construct(LayoutAccess::memory<T>(bytes));
             });
         if constexpr (Copied) {
@@ -632,6 +649,7 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
     template <class Prepare>
     Block *allocate_block(State *state, byte_count size, alignment requested, ObjectType type,
                           detail::Kind kind, Prepare prepare) {
+        const detail::AllocationPreparation preparation(*state);
         const auto count = base::NumberAccess::raw(size);
         const auto align = std::max<std::uint64_t>(base::NumberAccess::raw(requested),
                                                    base::NumberAccess::raw(alignment::word()));
@@ -692,6 +710,7 @@ template <Checking Policy, class Memory = HostMemory> class BasicStore {
             candidate->bytes = memory.get();
             std::memset(candidate->bytes, 0, static_cast<std::size_t>(count));
             prepare(candidate->bytes);
+            check_open(state);
             const auto first_page = static_cast<std::uint64_t>(
                 reinterpret_cast<std::uintptr_t>(candidate->bytes) >> page_shift);
             const auto page_count = (count - 1) / page_bytes + 1;

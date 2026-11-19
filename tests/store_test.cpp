@@ -164,11 +164,13 @@ namespace gyldan::store {
 template <class S> struct ObjectLayout<::FallibleLayoutItem, S> {
     static inline bool fail_construct = false;
     static inline bool fail_clone = false;
+    static inline typename S::transaction *allocate_in = nullptr;
 
     static void construct(ObjectMemory<::FallibleLayoutItem> memory) {
         if (std::exchange(fail_construct, false)) {
             throw std::bad_alloc();
         }
+        allocate_during_preparation();
         std::construct_at(LayoutAccess::address(memory));
     }
 
@@ -177,7 +179,17 @@ template <class S> struct ObjectLayout<::FallibleLayoutItem, S> {
         if (std::exchange(fail_clone, false)) {
             throw std::bad_alloc();
         }
+        allocate_during_preparation();
         std::construct_at(LayoutAccess::address(memory), source);
+    }
+
+  private:
+    static void allocate_during_preparation() {
+        if (auto *tx = std::exchange(allocate_in, nullptr)) {
+            using Bytes = typename S::template fixed_ref<std::byte>;
+            (void)Bytes::allocate(*tx, base::ByteCount::of<::FallibleLayoutItem>(),
+                                  base::Alignment::word());
+        }
     }
 };
 } // namespace gyldan::store
@@ -185,6 +197,46 @@ template <class S> struct ObjectLayout<::FallibleLayoutItem, S> {
 template <class World> class LayoutRefusal : public ::testing::Test {};
 
 GYLDAN_WORLD_TESTS(LayoutRefusal, Worlds);
+
+TYPED_TEST(LayoutRefusal, SameWriterAllocationDuringPreparationIsRefused) {
+    using S = typename TypeParam::store;
+    using Item = FallibleLayoutItem;
+    using Layout = gs::ObjectLayout<Item, S>;
+    using Copied = typename S::template ref<Item>;
+    using Fixed = typename S::template fixed_ref<Item>;
+
+    const auto size = gb::ByteCount::of<Item>();
+    const auto capacity = gb::ByteCount::bytes(2 * sizeof(Item));
+    S store(gs::AllocationLimits::bounded(size, capacity));
+    S other;
+    auto tx = store.begin();
+    auto other_tx = other.begin();
+    const Item source{gb::Fixed<gb::WireU64>{std::uint64_t{42}}};
+
+    Layout::allocate_in = &tx;
+    EXPECT_EQ(reason_of(&gs::InvalidTransaction::fault, [&] { Copied::create(tx, [](Item &) {}); }),
+              gs::TransactionFault::allocation_in_progress);
+    Layout::allocate_in = &tx;
+    EXPECT_EQ(reason_of(&gs::InvalidTransaction::fault, [&] { Fixed::copy(tx, source); }),
+              gs::TransactionFault::allocation_in_progress);
+    if constexpr (S::checking == gs::Checking::checked) {
+        EXPECT_TRUE(store.image().empty());
+    }
+
+    // The refused layout does not consume placement and does not leave the guard set.
+    Layout::allocate_in = &other_tx;
+    const auto created = Copied::create(tx, [](Item &object) { object.value = 17U; });
+    const auto copied = Fixed::copy(tx, source);
+    EXPECT_EQ(created.ref.read(tx).value.value(), 17U);
+    EXPECT_EQ(copied.ref.read(tx)->value.value(), 42U);
+    if constexpr (S::checking == gs::Checking::checked) {
+        const auto image = store.image();
+        ASSERT_EQ(image.size(), 2U);
+        EXPECT_EQ(image[0].position, gb::ByteOffset::zero());
+        EXPECT_EQ(image[1].position, gb::ByteOffset::at(sizeof(Item)));
+        EXPECT_EQ(other.image().size(), 1U);
+    }
+}
 
 TYPED_TEST(LayoutRefusal, RetriedCreationKeepsPlacementAndStoredIdentities) {
     using S = typename TypeParam::store;

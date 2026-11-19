@@ -332,6 +332,9 @@ confined to the provider's named `LayoutAccess` implementation boundary.
 Hooks run during fallible preparation before registration/version installation.
 They must establish valid T/subobject lifetimes and preserve deterministic
 representations. The fixed-copy path must satisfy exact byte equality too.
+PlainStore and TestStore refuse an allocation reentering the same writer
+during this preparation. The caller's initializer runs after preparation and
+may still create more objects in the same writer.
 Provide a lawful default for supported trivial types; require a specialization
 only when a default cannot meet those rules. Base's StoreObject rule is not
 redefined, and no universal per-object schema is added merely for convenience.
@@ -392,9 +395,11 @@ before any dereference.
 
 `AllocationRefused::fault()` returns exactly STORE-29's `zero_size`, `too_large`,
 `alignment_too_large`, or `no_room`. Arithmetic/transaction-number exhaustion
-is not silently folded into these cases: `InvalidTransaction::fault()` has
-`writer_active`, `wrong_store`, `not_open`, and `number_exhausted`; checked
-quantity arithmetic retains base's existing overflow reason. Provider admission
+is not silently folded into these cases. `InvalidTransaction::fault()` has
+`writer_active`, `wrong_store`, `not_open`, and `number_exhausted`. Reentering
+a PlainStore or TestStore writer's allocation preparation reports
+`allocation_in_progress`. Checked quantity arithmetic retains base's
+existing overflow reason. Provider admission
 exceptions pass through unchanged; no file-specific exception type is imported.
 
 TestStore adds these administration operations:

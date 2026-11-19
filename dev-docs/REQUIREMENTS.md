@@ -176,7 +176,10 @@ neighbours' links changing.
   that transaction is published or abandoned.
 - **STORE-24.** A new object is created in the open transaction: zero-filled,
   then initialised by the caller, then given its reference. If initialising
-  fails, no reference is handed out.
+  fails, no reference is handed out. In PlainStore and TestStore, layout
+  preparation refuses a nested allocation in the same writer with a named
+  transaction fault. This does not restrict nesting in the caller's initializer
+  or allocations in another store's writer.
 - **STORE-25.** A copied object can be removed in the open transaction. Later
   transactions have no object for its reference; earlier ones still do.
   Removing through a reference that has no object in the open transaction

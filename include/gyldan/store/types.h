@@ -24,7 +24,13 @@ enum class ReferenceFault {
     other_alignment
 };
 enum class AllocationFault { zero_size, too_large, alignment_too_large, no_room };
-enum class TransactionFault { writer_active, wrong_store, not_open, number_exhausted };
+enum class TransactionFault {
+    writer_active,
+    wrong_store,
+    not_open,
+    number_exhausted,
+    allocation_in_progress
+};
 enum class ObjectTypeFault { empty_name, name_too_long, zero_in_name };
 
 template <class Reason> class Fault : public std::logic_error {
