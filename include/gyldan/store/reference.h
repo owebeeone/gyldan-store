@@ -3,8 +3,10 @@
 #include <concepts>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <exception>
+#include <new>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -208,6 +210,21 @@ template <class S> class ByteWriteLease {
         : context_(std::move(context)), bytes_(bytes) {}
 
   public:
+    // A typed field in a variable-size allocation. The format owner establishes
+    // the field's lifetime before obtaining a slot.
+    template <base::StoreObject Field> FieldSlot<S, Field> slot(base::ByteOffset at) const {
+        context_.validate();
+        const auto offset = base::NumberAccess::raw(at);
+        if (offset > bytes_.size() || sizeof(Field) > bytes_.size() - offset) {
+            throw InvalidReference(ReferenceFault::other_size);
+        }
+        auto *field = bytes_.data() + static_cast<std::size_t>(offset);
+        if (reinterpret_cast<std::uintptr_t>(field) % alignof(Field) != 0) {
+            throw InvalidReference(ReferenceFault::other_alignment);
+        }
+        return {context_, std::launder(reinterpret_cast<Field *>(field))};
+    }
+
     template <class F>
         requires std::same_as<std::invoke_result_t<F &, std::span<std::byte>>, void>
     void with_bytes(F &&callback) const {
@@ -282,6 +299,7 @@ template <class S, class Field> class PreparedWrite {
 
 template <class S, class Field> class FieldSlot {
     template <class, class> friend class WriteLease;
+    template <class> friend class ByteWriteLease;
     template <class, class> friend class FieldSlot;
     typename S::lease_context context_;
     Field *field_;
