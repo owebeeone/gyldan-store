@@ -117,28 +117,28 @@ ctest --preset debug
 gyldan-gci --repo gyldan-store --dependency gyldan-base=gyldan-base --dependency gyldan-testing=gyldan-testing --platforms rpi,win11-x64-ntfs,win10-x64-ntfs,macos-arm,macos-x86,wsl-gcc,wsl-clang --parallel
 ```
 
-### Default checking policy and `GYLDAN_TEST_UNCHECKED`
+### Default checking policy
 
-`gyldan/store/default_check.h` defines `store::default_check`, the checking
-policy that storage templates select when a caller names none: generations'
-stores, pointers and allocators, and object-table's `TableStore`. Production
-builds always see this header, and it selects `Checking::checked`.
+`gyldan/store/default_check.h` defines `store::default_check`, the policy
+used by storage templates when the caller omits an explicit checking policy.
+Link against `gyldan::store` or one of its dependents to select the policy
+in source and installed CMake builds. Debug configurations select
+`Checking::checked`. Other configurations, including Release, select
+`Checking::unchecked`.
 
 | CMake option | Default | Effect |
 | --- | --- | --- |
-| `GYLDAN_TEST_UNCHECKED` | `OFF` | Test targets build against unchecked default policies. |
+| `GYLDAN_TEST_UNCHECKED` | `OFF` | Force unchecked defaults for tests that opt into the override helper. |
+| `GYLDAN_TEST_CHECKED` | `OFF` | Force checked defaults for tests that opt into the override helper. |
 
-The option is test-only. When it is on, `gyldan_test_default_check()` puts
-`cmake/unchecked` first on the include path of every test target in the calling
-directory, which replaces the header with one selecting `Checking::unchecked`.
-Policies that a test names explicitly do not change, so checked-only tests keep
-running checked. Installed libraries, consumer checks and the Python extension
-are unaffected. `gyldan_unchecked_default(<target>)` selects the unchecked
-default for one target whatever the option says.
+The test options are mutually exclusive and apply only in test directories
+that call `gyldan_test_default_check()`. Explicit template arguments take
+precedence over the default. `gyldan_unchecked_default(<target>)` selects the
+unchecked default for one target. The generations, object-table, mapped,
+engine, memory and shared test directories use the helper.
 
-The generations, object-table, mapped, engine, memory and shared tests
-directories call `gyldan_test_default_check()`, and each of those members has a
-`release-unchecked` preset that turns the option on:
+The `release-unchecked` presets in those members select the unchecked policy
+explicitly:
 
 ```console
 cmake --preset release-unchecked -DGYLDAN_DEPENDENCY_ROOT=..
@@ -146,11 +146,8 @@ cmake --build --preset release-unchecked
 ctest --preset release-unchecked
 ```
 
-Routine local runs can use that preset for speed. The standard GCI presets,
-`debug` and `release`, leave the option off, so GCI keeps testing the checked
-production policy. To add an unchecked run to GCI, list `release-unchecked` in a
-platform's `presets` and map it with `configurations: {release-unchecked: Release}`
-in the private GCI config.
+For a checked Release test run, configure the ordinary Release preset with
+`-DGYLDAN_TEST_CHECKED=ON`.
 
 Conformance headers under gyldan/store/testing require both gyldan::store and
 gyldan::testing. Instantiate AllocationConformance and, where supported,

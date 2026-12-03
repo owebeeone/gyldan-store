@@ -1,5 +1,10 @@
+#include <gyldan/store/default_check.h>
 #include <gyldan/store/store.h>
 #include <gyldan/store/testing/shared_store.h>
+
+static_assert(gyldan::store::default_check ==
+              (EXPECT_CHECKED ? gyldan::store::Checking::checked
+                              : gyldan::store::Checking::unchecked));
 
 struct Record {
     static constexpr auto store_type = gyldan::store::ObjectType::named("consumer");

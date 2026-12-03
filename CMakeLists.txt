@@ -22,12 +22,17 @@ add_library(gyldan_store INTERFACE)
 add_library(gyldan::store ALIAS gyldan_store)
 set_target_properties(gyldan_store PROPERTIES EXPORT_NAME store)
 target_compile_features(gyldan_store INTERFACE cxx_std_23)
-target_include_directories(gyldan_store INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+set(package_dir ${CMAKE_INSTALL_DATADIR}/cmake/gyldan-store)
+target_include_directories(gyldan_store INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    $<$<CONFIG:Debug>:$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cmake/checked>>
+    $<$<NOT:$<CONFIG:Debug>>:$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cmake/unchecked>>
+    $<$<CONFIG:Debug>:$<INSTALL_INTERFACE:${package_dir}/checked>>
+    $<$<NOT:$<CONFIG:Debug>>:$<INSTALL_INTERFACE:${package_dir}/unchecked>>)
 target_link_libraries(gyldan_store INTERFACE gyldan::base)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/GyldanStoreChecking.cmake)
 if(GYLDAN_STORE_INSTALL)
-    set(package_dir ${CMAKE_INSTALL_DATADIR}/cmake/gyldan-store)
     install(TARGETS gyldan_store EXPORT gyldan-store-targets)
     install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
     install(EXPORT gyldan-store-targets NAMESPACE gyldan:: DESTINATION ${package_dir})
@@ -37,7 +42,7 @@ if(GYLDAN_STORE_INSTALL)
         COMPATIBILITY SameMinorVersion ARCH_INDEPENDENT)
     install(FILES ${PROJECT_BINARY_DIR}/gyldan-store-config.cmake ${PROJECT_BINARY_DIR}/gyldan-store-config-version.cmake
         cmake/GyldanStoreChecking.cmake DESTINATION ${package_dir})
-    install(DIRECTORY cmake/unchecked DESTINATION ${package_dir})
+    install(DIRECTORY cmake/checked cmake/unchecked DESTINATION ${package_dir})
 endif()
 if(GYLDAN_STORE_BUILD_TESTS)
     enable_testing()
