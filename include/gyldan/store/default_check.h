@@ -3,8 +3,8 @@
 
 namespace gyldan::store {
 // The checking policy that storage templates select when their caller names none. This
-// configuration header is the checked default used in Debug builds. Release builds
-// (non-Debug configs) and GYLDAN_TEST_UNCHECKED builds put cmake/unchecked first on the
-// include path via CMakeLists.txt / GyldanStoreChecking.cmake, selecting Checking::unchecked.
+// configuration header is the only place the default is chosen. A test build configured
+// with GYLDAN_TEST_UNCHECKED puts cmake/unchecked first on its test targets' include path,
+// which replaces this header with one that selects Checking::unchecked.
 inline constexpr Checking default_check = Checking::checked;
 } // namespace gyldan::store
