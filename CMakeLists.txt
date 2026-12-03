@@ -22,7 +22,11 @@ add_library(gyldan_store INTERFACE)
 add_library(gyldan::store ALIAS gyldan_store)
 set_target_properties(gyldan_store PROPERTIES EXPORT_NAME store)
 target_compile_features(gyldan_store INTERFACE cxx_std_23)
-target_include_directories(gyldan_store INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+set(gyldan_store_package_dir ${CMAKE_INSTALL_DATADIR}/cmake/gyldan-store)
+target_include_directories(gyldan_store INTERFACE
+    $<$<NOT:$<CONFIG:Debug>>:$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cmake/unchecked>>
+    $<$<NOT:$<CONFIG:Debug>>:$<INSTALL_INTERFACE:${gyldan_store_package_dir}/unchecked>>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(gyldan_store INTERFACE gyldan::base)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/GyldanStoreChecking.cmake)
